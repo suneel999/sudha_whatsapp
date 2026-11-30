@@ -165,3 +165,27 @@ WhatsApp user
     → nginx → gunicorn (port 8000)
     → Sudha bot reply
 ```
+
+---
+
+## Upgrade: security + reliability update (run once on the server)
+
+1. Pull the new code and reinstall: `git pull && .venv/bin/pip install -r requirements.txt`
+2. In the server `.env` add:
+   - `META_APP_SECRET=` (Meta App Dashboard → App settings → Basic → App secret). **Without it, webhook signatures are not checked.**
+   - Optional: `SLOT_CAPACITY`, `HOLIDAYS`, `REMINDER_TEMPLATE`, `STAFF_ALERT_NUMBERS`, `STAFF_ALERT_TEMPLATE` (see `.env.example`).
+3. `sudo systemctl restart sudha-whatsapp`, then send "hi" to the bot to check it still replies.
+4. Change the `admin` password. The old default no longer comes from the code, but an existing server database still has it: log in to `/crm` and you will be asked to change it, or run `.venv/bin/python manage_users.py set-password admin`.
+5. Add cron jobs (`crontab -e`):
+
+```cron
+30 2 * * * cd /home/ubuntu/sudha_whatsapp && .venv/bin/python deploy/backup_db.py >> backups/backup.log 2>&1
+0 18 * * * cd /home/ubuntu/sudha_whatsapp && .venv/bin/python deploy/send_reminders.py >> reminders.log 2>&1
+```
+
+The reminder job does nothing until `REMINDER_TEMPLATE` is set to an approved template.
+
+| New problem | Fix |
+|---------|-----|
+| Bot stopped replying after upgrade | Wrong `META_APP_SECRET` → logs show "Rejected POST ... X-Hub-Signature-256". Fix the secret and restart. |
+| "Too many failed attempts" on CRM login | Wait 15 minutes, or restart the service to clear the lock. |

@@ -25,7 +25,7 @@ from typing import Optional, List, Dict, Any
 
 logger = logging.getLogger(__name__)
 
-GRAPH_API_URL = "https://graph.facebook.com/v18.0"
+GRAPH_API_URL = f"https://graph.facebook.com/{os.getenv('GRAPH_API_VERSION', 'v18.0')}"
 
 
 def _get_credentials(phone_number_id: str = None) -> tuple:
@@ -90,6 +90,48 @@ def send_text_message(to: str, message: str, phone_number_id: str = None) -> boo
     success = _make_request(url, payload)
     if success:
         logger.info(f"Text message sent to {to[:6]}***")
+    return success
+
+
+def send_template_message(
+    to: str,
+    template_name: str,
+    body_params: List[str] = None,
+    language: str = None,
+    phone_number_id: str = None,
+) -> bool:
+    """
+    Send an approved WhatsApp template message.
+
+    Templates are the only messages allowed outside the 24-hour customer-service
+    window (reminders, staff alerts). The template must be approved in
+    WhatsApp Manager, with one {{n}} placeholder per entry in body_params.
+    """
+    phone_number_id, token = _get_credentials(phone_number_id)
+    if not phone_number_id or not token or not template_name:
+        logger.error("WhatsApp template send skipped: credentials or template name missing")
+        return False
+
+    to = str(to).strip().lstrip('+').replace(' ', '')
+    template: Dict[str, Any] = {
+        'name': template_name,
+        'language': {'code': language or os.getenv('WHATSAPP_TEMPLATE_LANG', 'en')},
+    }
+    if body_params:
+        template['components'] = [{
+            'type': 'body',
+            'parameters': [{'type': 'text', 'text': str(p)[:1000]} for p in body_params],
+        }]
+
+    url = f"{GRAPH_API_URL}/{phone_number_id}/messages"
+    success = _make_request(url, {
+        'messaging_product': 'whatsapp',
+        'to': to,
+        'type': 'template',
+        'template': template,
+    })
+    if success:
+        logger.info("Template '%s' sent to %s***", template_name, to[:6])
     return success
 
 

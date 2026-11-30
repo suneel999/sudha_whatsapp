@@ -38,3 +38,6 @@ dist/
 # Keep built CRM dashboard for easy server deploy
 !dashboard/dist/
 !dashboard/dist/**
+
+# Database backups
+backups/

@@ -16,7 +16,6 @@ Production-ready with:
 
 - Health checks
 
-- WhatsApp Flows support
 
 """
 
@@ -31,6 +30,7 @@ import logging
 import time
 
 import hmac
+import threading
 
 import hashlib
 
@@ -56,11 +56,7 @@ load_dotenv()
 
 # =============================================================================
 
-# The old intent_router had a critical bug where numbers were interpreted
-
-# globally instead of based on current state. The new message_router fixes this
-
-# by ALWAYS routing based on (current_state + message).
+# Routing is state-based: (current_state + message) -> handler.
 
 # =============================================================================
 
@@ -72,7 +68,12 @@ from dashboard_api import dashboard_bp
 
 from auth_api import auth_bp
 
-from database import init_database, create_crm_user, is_patient_automation_paused
+from database import (
+    init_database, create_crm_user, count_crm_users, crm_user_has_password,
+    is_patient_automation_paused,
+)
+from concurrent.futures import ThreadPoolExecutor
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 
 
@@ -98,27 +99,6 @@ logger = logging.getLogger(__name__)
 
 
 
-# Log Flow PEM status at startup (so production logs show if private key is missing)
-
-def _log_flow_pem_status():
-
-    try:
-
-        from flow_handler import load_private_key
-
-        if load_private_key():
-
-            logger.info("Flow: private key loaded (PRIVATE_KEY_PATH) - Flow decryption OK")
-
-        else:
-
-            logger.warning("Flow: private key NOT loaded - deploy private_key.pem and set PRIVATE_KEY_PATH")
-
-    except Exception as e:
-
-        logger.warning("Flow: private key check failed: %s", e)
-
-_log_flow_pem_status()
 
 
 
@@ -177,19 +157,72 @@ def _is_automation_paused_for_sender(external_id: str, platform: str) -> bool:
         return False
 
 
+# ---------------------------------------------------------------------------
+# Webhook security + background processing
+# ---------------------------------------------------------------------------
+_WEBHOOK_EXECUTOR = ThreadPoolExecutor(
+    max_workers=int(os.getenv('WEBHOOK_WORKERS', '4')), thread_name_prefix='webhook'
+)
+
+
+def _meta_app_secrets() -> list:
+    """App secrets Meta signs webhooks with (comma-separated allowed: WhatsApp/FB app, Instagram app)."""
+    raw = ','.join(filter(None, [os.getenv('META_APP_SECRET', ''), os.getenv('INSTAGRAM_APP_SECRET', '')]))
+    return [x.strip() for x in raw.split(',') if x.strip()]
+
+
+def _verify_meta_signature(raw_body: bytes, header: str) -> bool:
+    """Check Meta's X-Hub-Signature-256 header. Skipped only when no secret is configured."""
+    secrets_list = _meta_app_secrets()
+    if not secrets_list:
+        return True  # warned at startup
+    if not header or not header.startswith('sha256='):
+        return False
+    received = header[len('sha256='):].strip()
+    for secret in secrets_list:
+        expected = hmac.new(secret.encode('utf-8'), raw_body, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(expected, received):
+            return True
+    return False
+
+
+if not _meta_app_secrets():
+    logger.warning(
+        "SECURITY: META_APP_SECRET is not set - webhook signatures are NOT checked. "
+        "Set it in .env (Meta App Dashboard > App settings > Basic > App secret)."
+    )
+
+
 app = Flask(__name__)
 
-CORS(app, resources={r"/api/*": {"origins": ["https://crm.sudhahospital.com", "http://localhost:5173"]}}, supports_credentials=True)
+# Behind nginx: trust one proxy hop for the real client IP (used by login rate limiting)
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
+_CORS_ORIGINS = [o.strip() for o in os.getenv(
+    'CORS_ORIGINS', 'https://chat.sudhahospitalkphb.com,http://localhost:5173'
+).split(',') if o.strip()]
+CORS(app, resources={r"/api/*": {"origins": _CORS_ORIGINS}}, supports_credentials=True)
+
+
+
+def _bootstrap_crm_admin():
+    """Create the first admin from CRM_ADMIN_PASSWORD (never from a hard-coded password)."""
+    admin_password = os.getenv('CRM_ADMIN_PASSWORD', '').strip()
+    if admin_password:
+        if create_crm_user('admin', admin_password, 'Administrator', 'admin'):
+            logger.info("CRM: created 'admin' user from CRM_ADMIN_PASSWORD")
+    elif count_crm_users() == 0:
+        logger.error("CRM: no users exist. Set CRM_ADMIN_PASSWORD in .env or run: python manage_users.py create admin --role admin")
+    if crm_user_has_password('admin', 'sudha123'):
+        logger.warning("SECURITY: CRM user 'admin' still uses the old default password. Change it now "
+                       "(dashboard > Change password, or: python manage_users.py set-password admin)")
 
 
 # Initialize database
 
 init_database()
 
-# Create default admin user if it doesn't exist
-
-create_crm_user('admin', 'sudha123', 'Administrator', 'admin')
+_bootstrap_crm_admin()
 
 
 
@@ -244,182 +277,69 @@ def serve_crm_dashboard(path: str):
 
 
 @app.route('/webhook', methods=['GET', 'POST'])
-
 def webhook():
-
     """
-
-    Single webhook endpoint for Meta (WhatsApp + Instagram).
-
-    GET = verification; POST = events. Full debug logging, never crashes, always returns 200 on POST.
-
+    Single webhook endpoint for Meta (WhatsApp + Instagram + Messenger).
+    GET = verification. POST = events: signature is checked, then the event is
+    processed in a background thread so Meta gets its 200 OK immediately.
     """
-
-    ts = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime())
-
-    logger.info("\n==============================")
-
-    logger.info("WEBHOOK HIT")
-
-    logger.info("TIMESTAMP: %s", ts)
-
-    logger.info("METHOD: %s", request.method)
-
-    logger.info("HEADERS: %s", dict(request.headers))
-
-    logger.info("==============================\n")
-
-
-
     # ---------- GET: Verification ----------
-
     if request.method == 'GET':
-
         mode = request.args.get('hub.mode')
-
         token = request.args.get('hub.verify_token')
-
         challenge = request.args.get('hub.challenge')
-
         verify_token = os.getenv('WEBHOOK_VERIFY_TOKEN')
 
-
-
-        logger.info("[WEBHOOK] Verification Request - Mode: %s, Token: %s", mode, token)
-
-
-
         if not verify_token:
-
             logger.error("[WEBHOOK] WEBHOOK_VERIFY_TOKEN not configured")
-
             return 'Server configuration error', 500
 
-
-
-        if mode == 'subscribe' and token == verify_token:
-
-            logger.info("[WEBHOOK] WEBHOOK VERIFIED")
-
+        if mode == 'subscribe' and token and hmac.compare_digest(token, verify_token):
+            logger.info("[WEBHOOK] Verified")
             return challenge, 200
+        logger.warning("[WEBHOOK] Verification failed (mode=%s)", mode)
+        return 'Forbidden', 403
 
-        else:
+    # ---------- POST: Events ----------
+    raw_body = request.get_data() or b''
 
-            logger.warning("[WEBHOOK] VERIFICATION FAILED")
-
-            return 'Forbidden', 403
-
-
-
-    # ---------- POST: Events (same flow as WhatsApp: log raw JSON, branch by object, 200 OK) ----------
-
-    if request.method != 'POST':
-
-        return jsonify({'status': 'ok'}), 200
-
-
-
-    logger.info("=== WEBHOOK POST received (Instagram/WhatsApp/FB) ===")
-
-    raw_body = request.get_data()
-
-    raw_str = raw_body.decode('utf-8', errors='replace') if raw_body else ''
-
-    logger.info("RAW BODY (len=%s): %s", len(raw_str), raw_str[:2000] + ('...' if len(raw_str) > 2000 else ''))
-
-
-
-    data = None
+    if not _verify_meta_signature(raw_body, request.headers.get('X-Hub-Signature-256', '')):
+        logger.warning("[WEBHOOK] Rejected POST with missing/invalid X-Hub-Signature-256 from %s", request.remote_addr)
+        return 'Invalid signature', 403
 
     try:
-
-        data = json.loads(raw_str) if raw_str.strip() else None
-
+        data = json.loads(raw_body) if raw_body.strip() else None
     except Exception as parse_err:
+        logger.warning("[WEBHOOK] JSON parse failed: %s", parse_err)
+        return jsonify({'status': 'ok'}), 200
 
-        logger.warning("JSON PARSE FAILED: %s - returning 200 anyway", str(parse_err))
+    if not isinstance(data, dict):
+        return jsonify({'status': 'ok'}), 200
 
+    obj = str(data.get('object', '') or '').strip().lower()
+    logger.info("[WEBHOOK] POST object=%s entries=%d (%d bytes)", obj or '-', len(data.get('entry', []) or []), len(raw_body))
 
-
-    if data is not None:
-
-        try:
-
-            json_preview = json.dumps(data, indent=2)
-
-            logger.info("PARSED JSON: %s", json_preview[:3000] + ('...' if len(json_preview) > 3000 else ''))
-
-        except Exception:
-
-            pass
-
-
-
-    obj = (data.get('object', '') if isinstance(data, dict) else '') or ''
-
-    obj_lower = str(obj).strip().lower()
-
-    logger.info("OBJECT: %s (keys: %s)", obj, list(data.keys())[:20] if isinstance(data, dict) else [])
-
-
-
-    # Log first event type so we can see why "messages" test may not log (affiliation test does)
-
-    if data and isinstance(data, dict):
-
-        entries = data.get('entry', [])
-
-        if entries:
-
-            first_messaging = entries[0].get('messaging', [])
-
-            if first_messaging:
-
-                ev_keys = list(first_messaging[0].keys())
-
-                event_kind = 'message' if 'message' in first_messaging[0] else ('affiliation' if 'affiliation' in first_messaging[0] else ('optin' if 'optin' in first_messaging[0] else 'other'))
-
-                logger.info("WEBHOOK first event type: %s (ev keys: %s)", event_kind, ev_keys)
-
-            else:
-
-                logger.info("WEBHOOK first entry has no messaging[] (entry keys: %s)", list(entries[0].keys())[:15])
-
-
-
-    if data and isinstance(data, dict):
-
-        try:
-
-            if obj_lower == 'whatsapp_business_account':
-
-                logger.info("WEBHOOK -> _handle_whatsapp")
-
-                _handle_whatsapp(data)
-
-            elif obj_lower == 'instagram':
-
-                logger.info("WEBHOOK -> handle_instagram_login (Instagram Login API)")
-
-                handle_instagram_login(data)
-
-            elif obj_lower == 'page':
-
-                logger.info("WEBHOOK -> handle_facebook (MESSENGER/Page). If Messenger never works: Messenger > Webhooks = same URL as Instagram, Page subscribed to 'messages', FACEBOOK_PAGE_ACCESS_TOKEN in .env")
-
-                handle_facebook(data)
-
-            else:
-
-                logger.info("Unknown object '%s' - no handler. Add URL in Meta Dashboard for this product?", obj)
-
-        except Exception as e:
-
-            logger.error("Webhook processing error: %s", str(e), exc_info=True)
-
-
+    if os.getenv('WEBHOOK_SYNC', 'false').lower() == 'true' or app.testing:
+        _dispatch_webhook(obj, data)
+    else:
+        _WEBHOOK_EXECUTOR.submit(_dispatch_webhook, obj, data)
 
     return jsonify({'status': 'ok'}), 200
+
+
+def _dispatch_webhook(obj: str, data: dict):
+    """Route a parsed webhook payload to the right channel handler. Never raises."""
+    try:
+        if obj == 'whatsapp_business_account':
+            _handle_whatsapp(data)
+        elif obj == 'instagram':
+            handle_instagram_login(data)
+        elif obj == 'page':
+            handle_facebook(data)
+        else:
+            logger.info("[WEBHOOK] No handler for object '%s'", obj)
+    except Exception as e:
+        logger.error("Webhook processing error: %s", str(e), exc_info=True)
 
 
 
@@ -428,22 +348,28 @@ def webhook():
 # Guard against duplicate webhook deliveries (Meta retries / double Flask workers)
 _PROCESSED_MESSAGE_IDS = {}
 _PROCESSED_TTL_SECONDS = 600
+_PROCESSED_LOCK = threading.Lock()
 
 
 def _is_duplicate_webhook_message(message_id: str) -> bool:
-    """True if this WhatsApp wamid was already handled."""
+    """True if this WhatsApp wamid was already handled (or is being handled now).
+
+    Otherwise claims the id atomically, so two background threads never
+    process the same retry of a message.
+    """
     if not message_id:
         return False
     now = time.time()
-    expired = [mid for mid, ts in _PROCESSED_MESSAGE_IDS.items() if now - ts > _PROCESSED_TTL_SECONDS]
-    for mid in expired:
-        _PROCESSED_MESSAGE_IDS.pop(mid, None)
-    if message_id in _PROCESSED_MESSAGE_IDS:
-        return True
+    with _PROCESSED_LOCK:
+        expired = [mid for mid, ts in _PROCESSED_MESSAGE_IDS.items() if now - ts > _PROCESSED_TTL_SECONDS]
+        for mid in expired:
+            _PROCESSED_MESSAGE_IDS.pop(mid, None)
+        if message_id in _PROCESSED_MESSAGE_IDS:
+            return True
+        _PROCESSED_MESSAGE_IDS[message_id] = now  # claim
     try:
         from database import was_webhook_message_processed
         if was_webhook_message_processed(message_id):
-            _PROCESSED_MESSAGE_IDS[message_id] = now
             return True
     except Exception as e:
         logger.debug("DB message dedupe check failed: %s", e)
@@ -588,7 +514,7 @@ def handle_instagram_login(data: dict):
 
                 masked = sender_id[:8] + '****' if len(sender_id) > 8 else '****'
 
-                logger.info("Message from %s: %s", masked, (message_for_route[:100] + '...') if len(message_for_route) > 100 else message_for_route or '(no text)')
+                logger.info("Message from %s (%d chars)", masked, len(message_for_route or ''))
 
                 from crm_handler import process_crm_message
 
@@ -726,7 +652,7 @@ def handle_facebook(data: dict):
 
                 platform = 'instagram' if is_instagram else 'facebook'
 
-                logger.info("Message from %s (%s): %s", masked, platform, (message_for_route[:100] + '...') if len(message_for_route) > 100 else message_for_route or '(no text)')
+                logger.info("Message from %s (%s, %d chars)", masked, platform, len(message_for_route or ''))
 
 
 
@@ -1218,7 +1144,7 @@ def _process_message(message: dict, metadata: dict):
 
     1. Extracts message content (text OR button payload)
 
-    2. Handles WhatsApp Flow completions
+    2. Skips bot replies when staff paused automation
 
     3. Routes based on payload_id for buttons, text for messages
 
@@ -1262,9 +1188,7 @@ def _process_message(message: dict, metadata: dict):
 
         is_button = content.get('is_button', False)
 
-        is_flow_response = content.get('is_flow_response', False)
 
-        flow_token = content.get('flow_token')
 
         
 
@@ -1290,7 +1214,7 @@ def _process_message(message: dict, metadata: dict):
 
         else:
 
-            logger.info(f"Message from {masked_number}: {text[:100]}...")
+            logger.info("Message from %s (%d chars, media=%s)", masked_number, len(text or ""), bool(media))
 
         if _is_automation_paused_for_sender(from_number, 'whatsapp'):
 
@@ -1310,29 +1234,6 @@ def _process_message(message: dict, metadata: dict):
 
         
 
-        # CRITICAL: Handle Flow completion FIRST
-
-        if is_flow_response or text == '__FLOW_COMPLETED__':
-
-            _handle_flow_completion(from_number, phone_number_id, flow_token)
-
-            
-
-            # Log to CRM
-
-            from crm_handler import process_crm_message
-
-            process_crm_message(from_number, 'whatsapp', 'Flow completed - Appointment booked')
-
-            
-
-            # Mark as read
-
-            if message_id:
-
-                mark_as_read(message_id, phone_number_id)
-
-            return
 
         
 
@@ -1380,7 +1281,7 @@ def _process_message(message: dict, metadata: dict):
 
         # Response can be:
 
-        # - None: Flow active (ignore) or Flow was sent
+        # - None: nothing to send
 
         # - str: Text message
 
@@ -1410,15 +1311,6 @@ def _process_message(message: dict, metadata: dict):
 
                 logger.error(f"Failed to send response to {masked_number}")
 
-        else:
-
-            # Response is None - either Flow active (ignored) or Flow was sent
-
-            session = get_session(from_number)
-
-            if session.current_state == 'APPOINTMENT_FLOW':
-
-                logger.info(f"Message ignored - Flow active for {masked_number}")
 
                 
 
@@ -1590,8 +1482,6 @@ def _extract_message_content(message: dict, message_type: str) -> dict:
 
         - is_button: True if this is a button click
 
-        - is_flow_response: True if this is a WhatsApp Flow completion
-
     """
 
     result = {
@@ -1600,9 +1490,7 @@ def _extract_message_content(message: dict, message_type: str) -> dict:
 
         'payload_id': None,
 
-        'is_button': False,
-
-        'is_flow_response': False
+        'is_button': False
 
     }
 
@@ -1724,33 +1612,6 @@ def _extract_message_content(message: dict, message_type: str) -> dict:
 
         
 
-        elif interactive_type == 'nfm_reply':
-
-            # WhatsApp Flow completion
-
-            nfm_reply = interactive.get('nfm_reply', {})
-
-            response_json_str = nfm_reply.get('response_json', '{}')
-
-            
-
-            try:
-
-                response_json = json.loads(response_json_str)
-
-                result['flow_token'] = response_json.get('flow_token')
-
-            except Exception:
-
-                result['flow_token'] = None
-
-                
-
-            result['text'] = '__FLOW_COMPLETED__'
-
-            result['is_flow_response'] = True
-
-            return result
 
     
 
@@ -1778,61 +1639,6 @@ def _extract_message_text(message: dict, message_type: str) -> str:
 
 
 
-
-
-def _handle_flow_completion(from_number: str, phone_number_id: str, flow_token: str = None):
-    """
-    Handle Flow completion - Reverted to working version.
-    """
-    try:
-        if flow_token:
-            logger.info(f"Flow completion received with token: {flow_token}")
-            from flow_handler import process_flow_booking
-            success = process_flow_booking(flow_token, phone_number_id, from_number)
-            
-            if success:
-                from state_machine import reset_to_main_menu
-                reset_to_main_menu(from_number)
-                logger.info(f"Flow booking processed and session reset for {from_number}")
-        else:
-            logger.warning(f"Flow completion received without token for {from_number}")
-            from state_machine import reset_to_main_menu
-            reset_to_main_menu(from_number)
-
-    except Exception as e:
-        logger.error(f"Error handling flow completion: {e}", exc_info=True)
-        from state_machine import reset_to_main_menu
-        reset_to_main_menu(from_number)
-
-
-@app.route('/flow', methods=['GET', 'HEAD', 'POST'])
-def handle_flow():
-    """
-    Handle WhatsApp Flow requests - Reverted to working version.
-    """
-    if request.method in ['GET', 'HEAD']:
-        logger.info(f"Flow endpoint health check: {request.method}")
-        return jsonify({"status": "ok"}), 200
-    
-    try:
-        data = request.get_json()
-        if not data:
-            return jsonify({"error": "No data"}), 400
-        
-        from flow_handler import handle_encrypted_flow_request, handle_flow_request
-        
-        if 'encrypted_flow_data' in data:
-            encrypted_response = handle_encrypted_flow_request(data)
-            if not encrypted_response:
-                return "", 421
-            return encrypted_response, 200, {'Content-Type': 'text/plain'}
-        
-        response = handle_flow_request(data)
-        return jsonify(response), 200
-        
-    except Exception as e:
-        logger.error(f"Flow handler error: {str(e)}", exc_info=True)
-        return jsonify({"error": str(e)}), 500
 
 
 @app.errorhandler(404)

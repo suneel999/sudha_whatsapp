@@ -3,6 +3,8 @@ Clinic Configuration
 Sudha Hospital - WhatsApp Patient Assistant
 """
 
+import os
+
 MAIN_MENU_OPTIONS = {
     "opd": ["1", "opd", "out patient", "outpatient", "consultation"],
     "ultrasound": ["2", "ultrasound", "scan", "usg"],
@@ -91,6 +93,21 @@ CLINICS = {
             "02:00 PM", "02:30 PM", "03:00 PM", "03:30 PM", "04:00 PM", "04:30 PM",
             "05:00 PM", "05:30 PM", "06:00 PM",
         ],
+        # ---- Booking rules ----
+        # Max patients per time slot, per department (key = department name, "default" for the rest).
+        # SLOT_CAPACITY in .env overrides "default".
+        "slot_capacity": {
+            "default": 5,
+            "Out Patient Services": 5,
+            "Ultrasound Scanning": 3,
+            "Lab Services": 10,
+        },
+        "booking_days_ahead": 7,          # how many bookable days to offer
+        "closed_weekdays": [6],           # 0=Mon ... 6=Sun
+        "same_day_booking": True,         # offer today while slots remain
+        "same_day_buffer_minutes": 60,    # earliest bookable slot today = now + buffer
+        # Holidays / doctor leave (YYYY-MM-DD). HOLIDAYS in .env (comma-separated) adds more.
+        "holidays": [],
         "services": [
             "Out Patient Services",
             "Ultrasound Scanning",
@@ -134,6 +151,26 @@ HOURS:
 def get_clinic_config(phone_number_id: str = None) -> dict:
     """Returns clinic config. Extend this to map phone_number_id to clinic."""
     return CLINICS["default"]
+
+
+def get_holidays(clinic: dict = None) -> set:
+    """Closed dates (YYYY-MM-DD) from config plus the HOLIDAYS env var."""
+    clinic = clinic or CLINICS["default"]
+    days = {d.strip() for d in clinic.get("holidays", []) if d and d.strip()}
+    days |= {d.strip() for d in os.getenv("HOLIDAYS", "").split(",") if d.strip()}
+    return days
+
+
+def get_slot_capacity(clinic: dict = None, department: str = None) -> int:
+    """Max bookings allowed in one time slot for a department."""
+    clinic = clinic or CLINICS["default"]
+    caps = clinic.get("slot_capacity", {}) or {}
+    if department and department in caps:
+        return int(caps[department])
+    env_default = os.getenv("SLOT_CAPACITY", "").strip()
+    if env_default.isdigit():
+        return int(env_default)
+    return int(caps.get("default", 5))
 
 
 def get_main_menu_keywords() -> dict:

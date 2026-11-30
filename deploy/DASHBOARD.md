@@ -22,7 +22,7 @@ npm run dev
 ```
 
 Open: http://localhost:5173  
-Login: `admin` / `sudha123`
+Login: `admin` with the password from `CRM_ADMIN_PASSWORD` (see README → CRM users)
 
 ## Production (AWS)
 
@@ -40,7 +40,7 @@ sudo systemctl restart sudha-whatsapp
 ```
 
 Open: **https://chat.sudhahospitalkphb.com/crm/**  
-Login: `admin` / `sudha123`
+Login: `admin` with the password from `CRM_ADMIN_PASSWORD` (see README → CRM users)
 
 ## API used by inbox
 

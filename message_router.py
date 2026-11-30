@@ -60,10 +60,10 @@ def route_message(
     current_state = session.current_state
 
     logger.info(
-        "Routing - User: %s***, State: %s, Message: %s, IsButton: %s",
+        "Routing - User: %s***, State: %s, Message: %d chars, IsButton: %s",
         user_id[:6],
         current_state,
-        message_clean[:50],
+        len(message_clean),
         is_button_click,
     )
 

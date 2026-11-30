@@ -26,7 +26,14 @@ from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
-DATABASE_FILE = 'clinic_bot.db'
+import os
+
+DATABASE_FILE = os.getenv(
+    'DATABASE_FILE',
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), 'clinic_bot.db'),
+)
+_DB_TIMEOUT_SECONDS = 15
+_wal_enabled = False
 
 
 def _normalize_appointment_date(date_value: Optional[str]) -> Optional[str]:
@@ -57,8 +64,18 @@ def _normalize_appointment_date(date_value: Optional[str]) -> Optional[str]:
 @contextmanager
 def get_connection():
     """Context manager for database connections."""
-    conn = sqlite3.connect(DATABASE_FILE)
+    global _wal_enabled
+    # timeout: wait for a concurrent writer instead of failing with "database is locked"
+    conn = sqlite3.connect(DATABASE_FILE, timeout=_DB_TIMEOUT_SECONDS)
     conn.row_factory = sqlite3.Row
+    conn.execute('PRAGMA busy_timeout = %d' % (_DB_TIMEOUT_SECONDS * 1000))
+    if not _wal_enabled:
+        # WAL lets readers and one writer work at the same time (persists in the DB file)
+        try:
+            conn.execute('PRAGMA journal_mode=WAL')
+            _wal_enabled = True
+        except sqlite3.Error as e:
+            logger.warning("Could not enable WAL mode: %s", e)
     try:
         yield conn
     finally:
@@ -120,6 +137,7 @@ def init_database():
         _add_column_if_not_exists(cursor, 'appointments', 'cancel_reason', "TEXT")
         _add_column_if_not_exists(cursor, 'appointments', 'cancelled_by', "TEXT")
         _add_column_if_not_exists(cursor, 'appointments', 'cancelled_at', "REAL")
+        _add_column_if_not_exists(cursor, 'appointments', 'reminder_sent_at', "REAL")
         
         # Index for faster lookups (only if columns exist)
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_appointments_user ON appointments(user_id)')
@@ -510,6 +528,67 @@ def update_appointment_slot(booking_id: str, date: str = None, time_slot: str = 
         return False
 
 
+def get_slot_bookings(date: str, department: str = None, exclude_booking_id: str = None) -> Dict[str, int]:
+    """Count active (not cancelled) appointments per time slot for a date (and department)."""
+    try:
+        normalized_date = _normalize_appointment_date(date)
+        sql = "SELECT time, COUNT(*) AS n FROM appointments WHERE date = ? AND status != 'cancelled'"
+        params: list = [normalized_date]
+        if department:
+            sql += " AND (department_name = ? OR department = ?)"
+            params += [department, department]
+        if exclude_booking_id:
+            sql += " AND booking_id != ?"
+            params.append(exclude_booking_id)
+        sql += " GROUP BY time"
+        with get_connection() as conn:
+            return {row['time']: int(row['n']) for row in conn.execute(sql, params)}
+    except Exception as e:
+        logger.error(f"Error counting slot bookings: {e}")
+        return {}
+
+
+def get_appointments_needing_reminder(date: str) -> List[Dict]:
+    """Confirmed appointments on `date` that have not had a reminder yet."""
+    try:
+        with get_connection() as conn:
+            rows = conn.execute(
+                """SELECT * FROM appointments
+                   WHERE date = ? AND status = 'confirmed' AND reminder_sent_at IS NULL
+                     AND COALESCE(source, 'whatsapp') = 'whatsapp'""",
+                (_normalize_appointment_date(date),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+    except Exception as e:
+        logger.error(f"Error loading reminder appointments: {e}")
+        return []
+
+
+def mark_reminder_sent(booking_id: str) -> None:
+    try:
+        with get_connection() as conn:
+            conn.execute('UPDATE appointments SET reminder_sent_at = ? WHERE booking_id = ?', (time.time(), booking_id))
+            conn.commit()
+    except Exception as e:
+        logger.error(f"Error marking reminder sent: {e}")
+
+
+def get_last_inbound_time(user_id: str, platform: str = 'whatsapp') -> Optional[float]:
+    """Unix time of the patient's last message to us (for WhatsApp's 24-hour reply window)."""
+    try:
+        with get_connection() as conn:
+            row = conn.execute(
+                """SELECT MAX(i.timestamp) FROM interactions i
+                   JOIN patients p ON p.id = i.patient_id
+                   WHERE p.external_id = ? AND p.platform = ? AND i.direction = 'inbound'""",
+                (user_id, platform),
+            ).fetchone()
+            return float(row[0]) if row and row[0] is not None else None
+    except Exception as e:
+        logger.error(f"Error reading last inbound time: {e}")
+        return None
+
+
 def notify_staff(
     title: str,
     message: str,
@@ -537,7 +616,12 @@ def notify_staff(
             )
             conn.commit()
             logger.info(f"Staff notified: {category} - {title}")
-            return True
+        try:
+            from staff_alerts import send_staff_alert
+            send_staff_alert(category, title, message)
+        except Exception as alert_err:
+            logger.error(f"Staff WhatsApp alert failed: {alert_err}")
+        return True
     except Exception as e:
         logger.error(f"Error creating staff notification: {e}")
         return False
@@ -1772,73 +1856,46 @@ def get_recent_bookings(limit: int = 20) -> List[Dict]:
 
 
 # ============================================================================
-# FLOW PERSISTENCE FUNCTIONS
-# ============================================================================
-
-def save_flow_data(flow_token: str, data: Dict[str, Any]):
-    """Save or update Flow data persistently."""
-    try:
-        with get_connection() as conn:
-            cursor = conn.cursor()
-            # Try to get existing data to merge
-            cursor.execute('SELECT flow_data FROM flow_persistence WHERE flow_token = ?', (flow_token,))
-            row = cursor.fetchone()
-            
-            if row:
-                existing_data = json.loads(row['flow_data'])
-                merged_data = {**existing_data, **data}
-            else:
-                merged_data = data
-                
-            cursor.execute('''
-                INSERT OR REPLACE INTO flow_persistence (flow_token, flow_data, updated_at)
-                VALUES (?, ?, ?)
-            ''', (flow_token, json.dumps(merged_data), time.time()))
-            conn.commit()
-            logger.info(f"Persistent Flow data saved for token: {flow_token}")
-    except Exception as e:
-        logger.error(f"Error saving flow data: {e}")
-
-def get_flow_data(flow_token: str) -> Dict[str, Any]:
-    """Retrieve persistent Flow data."""
-    try:
-        with get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('SELECT flow_data FROM flow_persistence WHERE flow_token = ?', (flow_token,))
-            row = cursor.fetchone()
-            if row:
-                return json.loads(row['flow_data'])
-    except Exception as e:
-        logger.error(f"Error retrieving flow data: {e}")
-    return {}
-
-def clear_flow_data(flow_token: str):
-    """Delete persistent Flow data."""
-    try:
-        with get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('DELETE FROM flow_persistence WHERE flow_token = ?', (flow_token,))
-            conn.commit()
-            logger.info(f"Persistent Flow data cleared for token: {flow_token}")
-    except Exception as e:
-        logger.error(f"Error clearing flow data: {e}")
-# ============================================================================
 # CRM AUTHENTICATION FUNCTIONS
 # ============================================================================
 
+PBKDF2_ITERATIONS = 310_000
+SESSION_HOURS = int(os.getenv('CRM_SESSION_HOURS', '12'))
+
+
+def _legacy_sha256(password: str, salt: str) -> str:
+    import hashlib
+    return hashlib.sha256((password + salt).encode('utf-8')).hexdigest()
+
+
 def hash_password(password: str, salt: str = None) -> tuple:
-    """Hash password with salt using SHA256."""
+    """Hash password with PBKDF2-SHA256. Returns (stored_hash, salt)."""
     import hashlib
     import secrets
     if not salt:
         salt = secrets.token_hex(16)
-    
-    encoded = (password + salt).encode('utf-8')
-    pw_hash = hashlib.sha256(encoded).hexdigest()
-    return pw_hash, salt
+    digest = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), PBKDF2_ITERATIONS)
+    return f"pbkdf2${PBKDF2_ITERATIONS}${digest.hex()}", salt
+
+
+def _check_password(password: str, stored_hash: str, salt: str) -> bool:
+    """Check a password against a stored hash (PBKDF2 or legacy single SHA-256)."""
+    import hashlib
+    import hmac
+    if not stored_hash or not salt:
+        return False
+    if stored_hash.startswith('pbkdf2$'):
+        try:
+            _, iterations, hex_digest = stored_hash.split('$', 2)
+            digest = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), int(iterations))
+            return hmac.compare_digest(digest.hex(), hex_digest)
+        except (ValueError, TypeError):
+            return False
+    return hmac.compare_digest(_legacy_sha256(password, salt), stored_hash)
+
 
 def create_crm_user(username: str, password: str, full_name: str = None, role: str = 'staff') -> bool:
-    """Create a new CRM user."""
+    """Create a new CRM user. Returns False if the username already exists."""
     try:
         pw_hash, salt = hash_password(password)
         with get_connection() as conn:
@@ -1855,6 +1912,53 @@ def create_crm_user(username: str, password: str, full_name: str = None, role: s
         logger.error(f"Error creating CRM user: {e}")
         return False
 
+
+def count_crm_users() -> int:
+    try:
+        with get_connection() as conn:
+            row = conn.execute('SELECT COUNT(*) FROM crm_users').fetchone()
+            return int(row[0]) if row else 0
+    except Exception as e:
+        logger.error(f"Error counting CRM users: {e}")
+        return 0
+
+
+def crm_user_has_password(username: str, password: str) -> bool:
+    """True if the user exists and has exactly this password (no side effects)."""
+    try:
+        with get_connection() as conn:
+            row = conn.execute(
+                'SELECT password_hash, salt FROM crm_users WHERE username = ?', (username,)
+            ).fetchone()
+            return bool(row) and _check_password(password, row['password_hash'], row['salt'])
+    except Exception as e:
+        logger.error(f"Error checking CRM password: {e}")
+        return False
+
+
+def set_crm_password(username: str, new_password: str) -> bool:
+    """Set a new password and log the user out everywhere."""
+    try:
+        pw_hash, salt = hash_password(new_password)
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                'UPDATE crm_users SET password_hash = ?, salt = ? WHERE username = ?',
+                (pw_hash, salt, username),
+            )
+            if cursor.rowcount == 0:
+                return False
+            cursor.execute(
+                'DELETE FROM crm_sessions WHERE user_id = (SELECT id FROM crm_users WHERE username = ?)',
+                (username,),
+            )
+            conn.commit()
+            return True
+    except Exception as e:
+        logger.error(f"Error setting CRM password: {e}")
+        return False
+
+
 def verify_crm_login(username: str, password: str) -> Optional[dict]:
     """Verify login credentials and return user info."""
     try:
@@ -1862,34 +1966,43 @@ def verify_crm_login(username: str, password: str) -> Optional[dict]:
             cursor = conn.cursor()
             cursor.execute('SELECT * FROM crm_users WHERE username = ?', (username,))
             user_row = cursor.fetchone()
-            
+
             if not user_row:
+                # Spend similar time as a real check so usernames can't be probed by timing
+                hash_password(password)
                 return None
-            
+
             user = dict(user_row)
-            pw_hash, _ = hash_password(password, user['salt'])
-            
-            if pw_hash == user['password_hash']:
-                # Update last login
-                cursor.execute('UPDATE crm_users SET last_login = ? WHERE id = ?', (time.time(), user['id']))
-                conn.commit()
-                
-                # Don't return sensitive data
-                user.pop('password_hash')
-                user.pop('salt')
-                return user
-            
-            return None
+            if not _check_password(password, user['password_hash'], user['salt']):
+                return None
+
+            if not str(user['password_hash']).startswith('pbkdf2$'):
+                # Upgrade legacy SHA-256 hash on successful login
+                new_hash, new_salt = hash_password(password)
+                cursor.execute(
+                    'UPDATE crm_users SET password_hash = ?, salt = ? WHERE id = ?',
+                    (new_hash, new_salt, user['id']),
+                )
+
+            cursor.execute('UPDATE crm_users SET last_login = ? WHERE id = ?', (time.time(), user['id']))
+            # Housekeeping: drop expired sessions
+            cursor.execute('DELETE FROM crm_sessions WHERE expires_at <= ?', (time.time(),))
+            conn.commit()
+
+            user.pop('password_hash', None)
+            user.pop('salt', None)
+            return user
     except Exception as e:
         logger.error(f"Error verifying CRM login: {e}")
         return None
 
-def create_crm_session(user_id: int, expiry_days: int = 7) -> str:
+
+def create_crm_session(user_id: int, expiry_hours: int = None) -> str:
     """Create a new session token."""
     import secrets
     token = secrets.token_urlsafe(32)
-    expires_at = time.time() + (expiry_days * 86400)
-    
+    expires_at = time.time() + ((expiry_hours or SESSION_HOURS) * 3600)
+
     try:
         with get_connection() as conn:
             cursor = conn.cursor()
@@ -1903,13 +2016,14 @@ def create_crm_session(user_id: int, expiry_days: int = 7) -> str:
         logger.error(f"Error creating CRM session: {e}")
         return None
 
+
 def get_crm_session(token: str) -> Optional[dict]:
     """Retrieve and validate session."""
     try:
         with get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute('''
-                SELECT s.*, u.username, u.full_name, u.role 
+                SELECT s.*, u.username, u.full_name, u.role
                 FROM crm_sessions s
                 JOIN crm_users u ON s.user_id = u.id
                 WHERE s.token = ? AND s.expires_at > ?
@@ -1919,6 +2033,7 @@ def get_crm_session(token: str) -> Optional[dict]:
     except Exception as e:
         logger.error(f"Error getting CRM session: {e}")
         return None
+
 
 def clear_crm_session(token: str):
     """Delete a session (logout)."""

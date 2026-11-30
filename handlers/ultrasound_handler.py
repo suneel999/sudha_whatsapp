@@ -58,7 +58,7 @@ def handle_ultrasound_flow(
             session.set_sub_state(SubState.ENTER_WEEKS)
             return {"text": "Weeks of pregnancy? (example: `12`)"}, False, None
         session.set_sub_state(SubState.SELECT_DATE)
-        return date_selection_response(f"✅ {name}\n\nSelect date:"), False, None
+        return date_selection_response(f"✅ {name}\n\nSelect date:", clinic, session.get_context("department")), False, None
 
     if sub == SubState.ENTER_WEEKS.value:
         if is_button:
@@ -68,7 +68,7 @@ def handle_ultrasound_flow(
             return {"text": "❌ Enter weeks as a number (1-45):"}, False, None
         session.set_context("weeks_pregnant", text)
         session.set_sub_state(SubState.SELECT_DATE)
-        return date_selection_response(f"✅ {text} weeks\n\nSelect date:"), False, None
+        return date_selection_response(f"✅ {text} weeks\n\nSelect date:", clinic, session.get_context("department")), False, None
 
     if sub == SubState.SELECT_DATE.value:
         return (*handle_date_selection(session, message, clinic, is_button), None)

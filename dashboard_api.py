@@ -6,9 +6,8 @@ WhatsApp-focused - Instagram/Facebook to be connected later.
 
 import logging
 import time
-from functools import wraps
 from datetime import datetime, timedelta
-from flask import Blueprint, jsonify, request, g
+from flask import Blueprint, jsonify, request
 from database import (
     get_connection, get_patient, get_patient_history, 
     get_user_appointments, get_user_diagnostics, get_user_admissions,
@@ -16,7 +15,7 @@ from database import (
     get_all_appointments, get_all_diagnostics, get_all_admissions,
     get_dashboard_stats, get_recent_bookings, get_all_patients,
     set_patient_hospital_id, set_patient_automation_paused,
-    update_admission_status, log_interaction, get_crm_session,
+    update_admission_status, log_interaction,
     get_all_enquiries, update_enquiry_status,
     get_all_prescriptions, update_prescription_status,
     get_staff_notifications, mark_staff_notification_read,
@@ -25,7 +24,22 @@ from database import (
 
 logger = logging.getLogger(__name__)
 
+from auth_api import require_auth
+
 dashboard_bp = Blueprint('dashboard', __name__)
+
+REPLY_WINDOW_SECONDS = 24 * 3600
+
+
+def _reply_window(user_id: str, platform: str = 'whatsapp') -> dict:
+    """WhatsApp/Messenger/Instagram allow free-form replies only within 24h of the patient's last message."""
+    from database import get_last_inbound_time
+    last = get_last_inbound_time(user_id, platform) if user_id else None
+    if last is None:
+        return {'open': False, 'last_inbound_at': None, 'closes_at': None}
+    closes_at = last + REPLY_WINDOW_SECONDS
+    return {'open': time.time() < closes_at, 'last_inbound_at': last, 'closes_at': closes_at}
+
 
 
 def _is_placeholder_name(name: str) -> bool:
@@ -87,25 +101,6 @@ def _hydrate_patient_identity(cursor, patient: dict) -> dict:
     return patient
 
 # ============ AUTH DECORATOR ============
-
-def require_auth(f):
-    """Decorator to protect dashboard routes."""
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        auth_header = request.headers.get('Authorization')
-        if not auth_header or not auth_header.startswith('Bearer '):
-            return jsonify({'error': 'Unauthorized', 'message': 'Authentication required'}), 401
-        
-        token = auth_header.split(' ')[1]
-        session = get_crm_session(token)
-        
-        if not session:
-            return jsonify({'error': 'Unauthorized', 'message': 'Session expired or invalid'}), 401
-            
-        # Store user info in flask global
-        g.user = session
-        return f(*args, **kwargs)
-    return decorated
 
 # ============ STATS & ANALYTICS ============
 
@@ -221,7 +216,7 @@ def get_stats():
             }), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (stats): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/analytics/weekly', methods=['GET'])
@@ -272,7 +267,7 @@ def get_weekly_analytics():
             return jsonify(days_data), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (weekly): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 # ============ PATIENTS ============
@@ -309,7 +304,7 @@ def list_patients():
             return jsonify(patients), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (patients): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/patients/<int:patient_id>', methods=['GET'])
@@ -361,11 +356,12 @@ def get_patient_detail(patient_id):
                 ORDER BY timestamp DESC LIMIT 50
             ''', (patient_id, external_id))
             patient['interactions'] = [dict(r) for r in cursor.fetchall()]
-            
+            patient['reply_window'] = _reply_window(external_id, patient.get('platform') or 'whatsapp')
+
             return jsonify(patient), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (patient detail): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/patients/<int:patient_id>/timeline', methods=['GET'])
@@ -389,11 +385,14 @@ def get_timeline(patient_id):
             
             return jsonify({
                 'patient': patient,
-                'interactions': interactions
+                'interactions': interactions,
+                'reply_window': _reply_window(
+                    patient.get('external_id'), patient.get('platform') or 'whatsapp'
+                ) if patient else None,
             }), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (timeline): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/patients/<int:patient_id>/notes', methods=['PUT'])
@@ -412,7 +411,7 @@ def update_patient_notes(patient_id):
         return jsonify({'success': True}), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (update notes): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/patients/<int:patient_id>/hospital-id', methods=['PUT'])
@@ -432,7 +431,7 @@ def update_patient_hospital_id(patient_id):
         return jsonify({'success': True, 'hospital_patient_id': hospital_patient_id}), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (update hospital id): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/patients/<int:patient_id>/automation', methods=['PUT'])
@@ -448,7 +447,7 @@ def update_patient_automation(patient_id):
         return jsonify({'success': True, 'paused': paused}), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (update automation): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/send-message', methods=['POST'])
@@ -472,6 +471,14 @@ def send_message_from_crm():
         user_id = patient.get('external_id') or patient.get('phone') or ''
         if not user_id:
             return jsonify({'error': 'Patient has no contact (external_id/phone)'}), 400
+        window = _reply_window(user_id, platform)
+        if not window['open']:
+            return jsonify({
+                'error': 'reply_window_closed',
+                'message': ('This patient has not messaged in the last 24 hours, so WhatsApp will not deliver '
+                            'a free-text reply. Call the patient, or wait until they message again.'),
+                'reply_window': window,
+            }), 409
         if platform == 'whatsapp':
             from whatsapp_client import send_text_message
             success = send_text_message(user_id, message)
@@ -484,7 +491,7 @@ def send_message_from_crm():
         return jsonify({'success': True}), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (send-message): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 # ============ APPOINTMENTS ============
@@ -539,7 +546,7 @@ def list_appointments():
             return jsonify(appointments), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (appointments): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/appointments/today', methods=['GET'])
@@ -561,7 +568,7 @@ def get_today_appointments():
             return jsonify(appointments), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (today): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/appointments/upcoming', methods=['GET'])
@@ -584,7 +591,7 @@ def get_upcoming_appointments():
             return jsonify(appointments), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (upcoming): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/appointments/<booking_id>/cancel', methods=['POST'])
@@ -607,7 +614,7 @@ def cancel_appointment(booking_id):
             return jsonify({'error': 'Appointment not found'}), 404
     except Exception as e:
         logger.error(f"Dashboard API Error (cancel): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/appointments/<booking_id>/status', methods=['PUT'])
@@ -651,7 +658,7 @@ def update_appointment_status(booking_id):
                 return jsonify({'error': 'Appointment not found'}), 404
     except Exception as e:
         logger.error(f"Dashboard API Error (update status): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 # ============ LIVE FEED ============
@@ -674,7 +681,7 @@ def live_feed():
             return jsonify(feed), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (live-feed): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 # ============ DEPARTMENTS ============
@@ -701,7 +708,7 @@ def get_departments():
             return jsonify(departments), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (departments): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 # ============ DIAGNOSTICS ============
@@ -746,7 +753,7 @@ def list_diagnostics():
             return jsonify(diagnostics), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (diagnostics): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/diagnostics/today', methods=['GET'])
@@ -768,7 +775,7 @@ def get_today_diagnostics():
             return jsonify(diagnostics), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (diagnostics today): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/diagnostics/<booking_id>/status', methods=['PUT'])
@@ -793,7 +800,7 @@ def update_diagnostic_status(booking_id):
                 return jsonify({'error': 'Diagnostic booking not found'}), 404
     except Exception as e:
         logger.error(f"Dashboard API Error (update diagnostic status): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 # ============ ADMISSIONS ============
@@ -833,7 +840,7 @@ def list_admissions():
             return jsonify(admissions), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (admissions): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/admissions/pending', methods=['GET'])
@@ -853,7 +860,7 @@ def get_pending_admissions():
             return jsonify(admissions), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (pending admissions): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/admissions/<admission_id>/status', methods=['PUT'])
@@ -872,7 +879,7 @@ def update_admission_status_api(admission_id):
             return jsonify({'error': 'Admission not found'}), 404
     except Exception as e:
         logger.error(f"Dashboard API Error (update admission status): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 # ============ COMBINED DASHBOARD ============
@@ -891,7 +898,7 @@ def get_dashboard():
         }), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (dashboard): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 # ============ SUDHA STAFF REQUESTS ============
@@ -927,7 +934,7 @@ def staff_requests_feed():
         return jsonify(feed[:limit]), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (staff requests): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/enquiries', methods=['GET'])
@@ -939,7 +946,7 @@ def list_enquiries():
         return jsonify(get_all_enquiries(status=status, limit=limit)), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (enquiries): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/enquiries/<enquiry_id>/status', methods=['PUT'])
@@ -956,7 +963,7 @@ def set_enquiry_status(enquiry_id):
         return jsonify({'success': True, 'enquiry_id': enquiry_id, 'status': status}), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (enquiry status): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/pharmacy', methods=['GET'])
@@ -968,7 +975,7 @@ def list_pharmacy():
         return jsonify(get_all_prescriptions(status=status, limit=limit)), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (pharmacy): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/pharmacy/<request_id>/status', methods=['PUT'])
@@ -985,7 +992,7 @@ def set_pharmacy_status(request_id):
         return jsonify({'success': True, 'request_id': request_id, 'status': status}), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (pharmacy status): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/staff/notifications', methods=['GET'])
@@ -997,7 +1004,7 @@ def list_staff_notifications():
         return jsonify(get_staff_notifications(unread_only=unread_only, limit=limit)), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (staff notifications): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/staff/notifications/<int:notification_id>/read', methods=['POST'])
@@ -1010,7 +1017,7 @@ def read_staff_notification(notification_id):
         return jsonify({'success': True}), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (read notification): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @dashboard_bp.route('/api/staff/notifications/read-all', methods=['POST'])
@@ -1021,7 +1028,7 @@ def read_all_staff_notifications():
         return jsonify({'success': True}), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (read all notifications): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 # ============ CHAT HISTORY ============
@@ -1061,6 +1068,9 @@ def get_chat_history(user_id):
             
             return jsonify({
                 'patient': patient,
+                'reply_window': _reply_window(
+                    (patient or {}).get('external_id') or user_id, (patient or {}).get('platform') or 'whatsapp'
+                ),
                 'messages': messages,
                 'appointments': appointments,
                 'diagnostics': diagnostics,
@@ -1068,7 +1078,7 @@ def get_chat_history(user_id):
             }), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (chat history): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 # ============ SEARCH ============
@@ -1130,4 +1140,4 @@ def global_search():
             }), 200
     except Exception as e:
         logger.error(f"Dashboard API Error (search): {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500

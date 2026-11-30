@@ -11,7 +11,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from button_payloads import BookingPayload, GlobalPayload, MainMenuPayload
 from database import cancel_appointment as db_cancel_appointment
-from database import notify_staff, save_appointment, update_appointment_slot
+from config import get_holidays, get_slot_capacity
+from database import get_slot_bookings, notify_staff, save_appointment, update_appointment_slot
 from state_machine import Session, SubState
 
 logger = logging.getLogger(__name__)
@@ -26,35 +27,85 @@ def generate_booking_id(prefix: str = "SH") -> str:
     return f"{prefix}{stamp}{rand}"
 
 
-def get_available_dates(limit: int = 7) -> List[dict]:
+DEFAULT_SLOTS = ["09:00 AM", "10:00 AM", "11:00 AM", "02:00 PM", "03:00 PM", "04:00 PM"]
+
+
+def _slot_names(clinic: dict = None) -> List[str]:
+    slots = (clinic or {}).get("time_slots") or DEFAULT_SLOTS + ["05:00 PM"]
+    # Keep a short list for easy picking
+    return [s for s in DEFAULT_SLOTS if s in slots] or slots[:6]
+
+
+def _slot_datetime(date_str: str, slot: str) -> Optional[datetime]:
+    try:
+        return datetime.strptime(f"{date_str} {slot}", "%Y-%m-%d %I:%M %p")
+    except (TypeError, ValueError):
+        return None
+
+
+def get_time_slots(clinic: dict = None, date_str: str = None, department: str = None,
+                   exclude_booking_id: str = None) -> List[dict]:
+    """Bookable slots. With date_str: drops slots already past (today) and slots that are full."""
+    names = _slot_names(clinic)
+    if not date_str:
+        return [{"id": s.replace(":", "_").replace(" ", "_"), "display": s, "left": None} for s in names]
+
+    earliest = datetime.now() + timedelta(minutes=int((clinic or {}).get("same_day_buffer_minutes", 60)))
+    booked = get_slot_bookings(date_str, department, exclude_booking_id)
+    capacity = get_slot_capacity(clinic, department)
+    result = []
+    for s in names:
+        when = _slot_datetime(date_str, s)
+        if when is not None and when < earliest:
+            continue
+        left = capacity - booked.get(s, 0)
+        if left <= 0:
+            continue
+        result.append({"id": s.replace(":", "_").replace(" ", "_"), "display": s, "left": left})
+    return result
+
+
+def get_available_dates(limit: int = None, clinic: dict = None, department: str = None) -> List[dict]:
+    """Next open days: skips closed weekdays, holidays, and days with no free slots."""
+    if clinic is None:
+        from config import get_clinic_config
+        clinic = get_clinic_config()
+    limit = limit or int(clinic.get("booking_days_ahead", 7))
+    closed = set(clinic.get("closed_weekdays", [6]))
+    holidays = get_holidays(clinic)
+    current = datetime.now()
+    if not clinic.get("same_day_booking", True):
+        current += timedelta(days=1)
     dates = []
-    current = datetime.now() + timedelta(days=1)
-    while len(dates) < limit:
-        if current.weekday() != 6:
-            dates.append(
-                {
-                    "id": current.strftime("%Y-%m-%d"),
-                    "display": current.strftime("%d %b"),
-                    "day": current.strftime("%A"),
-                }
-            )
+    for _ in range(60):  # never loop forever if everything is closed
+        if len(dates) >= limit:
+            break
+        day_id = current.strftime("%Y-%m-%d")
+        if current.weekday() not in closed and day_id not in holidays:
+            if get_time_slots(clinic, day_id, department):
+                is_today = current.date() == datetime.now().date()
+                dates.append(
+                    {
+                        "id": day_id,
+                        "display": ("Today, " if is_today else "") + current.strftime("%d %b"),
+                        "day": current.strftime("%A"),
+                    }
+                )
         current += timedelta(days=1)
     return dates
 
 
-def get_time_slots(clinic: dict = None) -> List[dict]:
-    slots = (clinic or {}).get(
-        "time_slots",
-        ["09:00 AM", "10:00 AM", "11:00 AM", "02:00 PM", "03:00 PM", "04:00 PM", "05:00 PM"],
-    )
-    # Keep short list for easy picking
-    preferred = ["09:00 AM", "10:00 AM", "11:00 AM", "02:00 PM", "03:00 PM", "04:00 PM"]
-    use = [s for s in preferred if s in slots] or slots[:6]
-    return [{"id": s.replace(":", "_").replace(" ", "_"), "display": s} for s in use]
+def _no_dates_response() -> Dict[str, Any]:
+    return {
+        "text": "Sorry, no appointment slots are free in the coming days. Please call reception to book.",
+        "buttons": [{"id": GlobalPayload.MAIN_MENU, "title": "🏠 Main Menu"}],
+    }
 
 
-def date_selection_response(intro: str = None) -> Dict[str, Any]:
-    dates = get_available_dates()
+def date_selection_response(intro: str = None, clinic: dict = None, department: str = None) -> Dict[str, Any]:
+    dates = get_available_dates(clinic=clinic, department=department)
+    if not dates:
+        return _no_dates_response()
     body = intro or "Select a date:"
     return {
         "text": body,
@@ -77,8 +128,20 @@ def date_selection_response(intro: str = None) -> Dict[str, Any]:
     }
 
 
-def time_selection_response(date_str: str, clinic: dict = None, intro: str = None) -> Dict[str, Any]:
-    slots = get_time_slots(clinic)
+def _slot_description(slot: dict) -> str:
+    left = slot.get("left")
+    if left is not None and left <= 3:
+        return f"{left} left - tap to book"
+    return "Tap to book"
+
+
+def time_selection_response(date_str: str, clinic: dict = None, intro: str = None,
+                            department: str = None, exclude_booking_id: str = None) -> Dict[str, Any]:
+    slots = get_time_slots(clinic, date_str, department, exclude_booking_id)
+    if not slots:
+        return date_selection_response(
+            f"All slots on *{date_str}* are taken. Please pick another date:", clinic, department
+        )
     body = intro or f"Date: *{date_str}*\n\nSelect a time:"
     return {
         "text": body,
@@ -88,7 +151,7 @@ def time_selection_response(date_str: str, clinic: dict = None, intro: str = Non
                 {
                     "title": "Time Slots",
                     "rows": [
-                        {"id": f"{TIME_PREFIX}{s['id']}", "title": s["display"], "description": "Tap to book"}
+                        {"id": f"{TIME_PREFIX}{s['id']}", "title": s["display"], "description": _slot_description(s)}
                         for s in slots
                     ],
                 }
@@ -97,13 +160,29 @@ def time_selection_response(date_str: str, clinic: dict = None, intro: str = Non
     }
 
 
+def _department(session: Session) -> Optional[str]:
+    return session.get_context("department") or None
+
+
+def _valid_date(date_str: str, clinic: dict, department: str = None) -> bool:
+    return any(d["id"] == date_str for d in get_available_dates(clinic=clinic, department=department))
+
+
+def _slot_still_free(clinic: dict, date_str: str, display: str, department: str = None,
+                     exclude_booking_id: str = None) -> bool:
+    return any(s["display"] == display for s in get_time_slots(clinic, date_str, department, exclude_booking_id))
+
+
 def handle_date_selection(session: Session, message: str, clinic: dict, is_button: bool) -> Tuple[Dict[str, Any], bool]:
+    dept = _department(session)
     if not is_button or not message.startswith(DATE_PREFIX):
-        return date_selection_response("Please select a date:"), False
+        return date_selection_response("Please select a date:", clinic, dept), False
     date_str = message.replace(DATE_PREFIX, "", 1)
+    if not _valid_date(date_str, clinic, dept):
+        return date_selection_response("That date is no longer available. Please pick another:", clinic, dept), False
     session.set_context("date", date_str)
     session.set_sub_state(SubState.SELECT_TIME)
-    return time_selection_response(date_str, clinic), False
+    return time_selection_response(date_str, clinic, department=dept), False
 
 
 def _slot_display(slot_id: str) -> str:
@@ -121,6 +200,12 @@ def finalize_booking(
 ) -> Tuple[Dict[str, Any], bool, Optional[Dict[str, Any]]]:
     """Save booking immediately and return success message."""
     ctx = session.context
+    if not _slot_still_free(clinic, ctx.get("date"), ctx.get("time"), ctx.get("department")):
+        session.set_sub_state(SubState.SELECT_TIME)
+        return time_selection_response(
+            ctx.get("date", ""), clinic, "Sorry, that time just filled up. Please pick another time:",
+            department=ctx.get("department"),
+        ), False, None
     booking_id = generate_booking_id(prefix)
     notes = build_notes(ctx)
     saved = save_appointment(
@@ -185,7 +270,9 @@ def handle_time_and_book(
 ) -> Tuple[Dict[str, Any], bool, Optional[Dict[str, Any]]]:
     """Selecting time immediately books the appointment (no confirm step)."""
     if not is_button or not message.startswith(TIME_PREFIX):
-        return time_selection_response(session.get_context("date", ""), clinic, "Please select a time:"), False, None
+        return time_selection_response(
+            session.get_context("date", ""), clinic, "Please select a time:", department=_department(session)
+        ), False, None
     slot_id = message.replace(TIME_PREFIX, "", 1)
     session.set_context("time", _slot_display(slot_id))
     return finalize_booking(session, clinic, clinic_id, prefix=prefix)
@@ -259,22 +346,31 @@ def handle_post_booking(
             "buttons": [{"id": GlobalPayload.MAIN_MENU, "title": "🏠 Main Menu"}],
         }, True
 
+    dept = _department(session)
+
     if message == BookingPayload.MODIFY:
         session.set_sub_state(SubState.SELECT_DATE)
-        return date_selection_response(f"Change date for *{booking_id}*:"), False
+        return date_selection_response(f"Change date for *{booking_id}*:", clinic, dept), False
 
     if session.sub_state == SubState.SELECT_DATE.value:
         if not is_button or not message.startswith(DATE_PREFIX):
-            return date_selection_response("Select a new date:"), False
+            return date_selection_response("Select a new date:", clinic, dept), False
         date_str = message.replace(DATE_PREFIX, "", 1)
+        if not _valid_date(date_str, clinic, dept):
+            return date_selection_response("That date is no longer available. Please pick another:", clinic, dept), False
         session.set_context("date", date_str)
         session.set_sub_state(SubState.SELECT_TIME)
-        return time_selection_response(date_str, clinic, "Select a new time:"), False
+        return time_selection_response(date_str, clinic, "Select a new time:", dept, booking_id), False
 
     if session.sub_state == SubState.SELECT_TIME.value:
         if not is_button or not message.startswith(TIME_PREFIX):
-            return time_selection_response(session.get_context("date", ""), clinic), False
+            return time_selection_response(session.get_context("date", ""), clinic, None, dept, booking_id), False
         display = _slot_display(message.replace(TIME_PREFIX, "", 1))
+        if not _slot_still_free(clinic, session.get_context("date"), display, dept, booking_id):
+            return time_selection_response(
+                session.get_context("date", ""), clinic, "Sorry, that time just filled up. Please pick another time:",
+                dept, booking_id,
+            ), False
         session.set_context("time", display)
         update_appointment_slot(booking_id, session.get_context("date"), display)
         notify_staff(
@@ -412,37 +508,3 @@ def parse_date_text(text: str) -> Optional[str]:
         except ValueError:
             continue
     return None
-
-
-# Back-compat aliases used by older handler imports
-def handle_time_selection(session, message, clinic, is_button, confirm_yes=None, confirm_no=None):
-    """Legacy signature — prefer handle_time_and_book."""
-    if not is_button or not message.startswith(TIME_PREFIX):
-        return time_selection_response(session.get_context("date", ""), clinic), False
-    session.set_context("time", _slot_display(message.replace(TIME_PREFIX, "", 1)))
-    session.set_sub_state(SubState.CONFIRM)
-    return {
-        "text": "Tap Confirm to book:",
-        "buttons": [
-            {"id": confirm_yes or "CONFIRM_YES", "title": "✅ Confirm"},
-            {"id": confirm_no or "CONFIRM_NO", "title": "❌ Cancel"},
-        ],
-    }, False
-
-
-def save_and_confirm_appointment(session, clinic, clinic_id, confirm_yes, confirm_no, message, is_button, prefix="SH"):
-    """Legacy confirm handler — now books on yes, or immediately if already timed."""
-    if not is_button:
-        lower = message.lower().strip()
-        if lower in {"yes", "y", "confirm", "ok"}:
-            message = confirm_yes
-        elif lower in {"no", "n", "cancel"}:
-            message = confirm_no
-    if message == confirm_no:
-        return {
-            "text": "Cancelled.",
-            "buttons": [{"id": GlobalPayload.MAIN_MENU, "title": "🏠 Main Menu"}],
-        }, True, None
-    if message == confirm_yes or (session.get_context("date") and session.get_context("time")):
-        return finalize_booking(session, clinic, clinic_id, prefix=prefix)
-    return handle_time_and_book(session, message, clinic, clinic_id, is_button, prefix)

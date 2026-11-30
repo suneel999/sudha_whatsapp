@@ -4,7 +4,7 @@ import { Lock, User, Building2, AlertCircle, RefreshCcw } from 'lucide-react';
 import { motion } from 'framer-motion';
 
 interface LoginFormProps {
-    onLoginSuccess: (token: string, user: any) => void;
+    onLoginSuccess: (token: string, user: any, passwordChangeRequired?: boolean) => void;
     apiBase: string;
 }
 
@@ -13,6 +13,12 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLoginSuccess, apiBase }) => {
     const [password, setPassword] = useState('');
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // One-time notice (e.g. after a password change or idle sign-out)
+    const [notice] = useState<string | null>(() => {
+        const msg = sessionStorage.getItem('crm_notice');
+        sessionStorage.removeItem('crm_notice');
+        return msg;
+    });
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -28,7 +34,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLoginSuccess, apiBase }) => {
             });
 
             if (response.data.success) {
-                onLoginSuccess(response.data.token, response.data.user);
+                onLoginSuccess(response.data.token, response.data.user, !!response.data.password_change_required);
             }
         } catch (err: any) {
             console.error('Login error:', err);
@@ -56,6 +62,11 @@ const LoginForm: React.FC<LoginFormProps> = ({ onLoginSuccess, apiBase }) => {
 
                     <div className="p-8">
                         <form onSubmit={handleSubmit} className="space-y-6">
+                            {notice && !error && (
+                                <div className="bg-emerald-50 border border-emerald-100 text-emerald-700 px-4 py-3 rounded-xl text-sm">
+                                    {notice}
+                                </div>
+                            )}
                             {error && (
                                 <div className="bg-rose-50 border border-rose-100 text-rose-600 px-4 py-3 rounded-xl flex items-center gap-3 text-sm animate-shake">
                                     <AlertCircle size={18} />

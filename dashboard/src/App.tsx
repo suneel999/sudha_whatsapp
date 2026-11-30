@@ -13,6 +13,7 @@ import {
 } from 'recharts';
 import { motion, AnimatePresence } from 'framer-motion';
 import LoginForm from './components/LoginForm';
+import ChangePasswordModal from './components/ChangePasswordModal';
 import StaffRequests from './components/StaffRequests';
 
 const API_BASE = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
@@ -192,6 +193,9 @@ const App: React.FC = () => {
   const [updatingAutomation, setUpdatingAutomation] = useState(false);
   const [whatsappMessageInput, setWhatsappMessageInput] = useState('');
   const [sendingMessage, setSendingMessage] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  // WhatsApp only delivers free-text replies within 24h of the patient's last message
+  const [replyWindow, setReplyWindow] = useState<{ open: boolean; closes_at: number | null } | null>(null);
   const [calendarMonth, setCalendarMonth] = useState(() => new Date());
   const [calendarSelectedDate, setCalendarSelectedDate] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
@@ -241,11 +245,19 @@ const App: React.FC = () => {
     };
   }, [token]);
 
-  const onLoginSuccess = (newToken: string, newUser: any) => {
+  const [passwordModal, setPasswordModal] = useState<'closed' | 'optional' | 'required'>(() =>
+    localStorage.getItem('crm_pw_change_required') === '1' ? 'required' : 'closed'
+  );
+
+  const onLoginSuccess = (newToken: string, newUser: any, passwordChangeRequired?: boolean) => {
     setToken(newToken);
     setUser(newUser);
     localStorage.setItem('crm_token', newToken);
     localStorage.setItem('crm_user', JSON.stringify(newUser));
+    if (passwordChangeRequired) {
+      localStorage.setItem('crm_pw_change_required', '1');
+      setPasswordModal('required');
+    }
   };
 
   const addNotification = useCallback((notif: Omit<AppNotification, 'id' | 'timestamp' | 'read'>) => {
@@ -272,10 +284,34 @@ const App: React.FC = () => {
     } finally {
       setToken(null);
       setUser(null);
+      setPasswordModal('closed');
       localStorage.removeItem('crm_token');
       localStorage.removeItem('crm_user');
+      localStorage.removeItem('crm_pw_change_required');
     }
   };
+
+  // AUTO SIGN-OUT after inactivity (shared front-desk computers)
+  const handleLogoutRef = useRef(handleLogout);
+  handleLogoutRef.current = handleLogout;
+  useEffect(() => {
+    if (!token) return;
+    const IDLE_MS = 30 * 60 * 1000;
+    let lastActivity = Date.now();
+    const markActive = () => { lastActivity = Date.now(); };
+    const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, markActive, { passive: true }));
+    const timer = setInterval(() => {
+      if (Date.now() - lastActivity > IDLE_MS) {
+        sessionStorage.setItem('crm_notice', 'You were signed out after 30 minutes of inactivity.');
+        handleLogoutRef.current();
+      }
+    }, 30 * 1000);
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, markActive));
+      clearInterval(timer);
+    };
+  }, [token]);
 
   const fetchData = useCallback(async () => {
     try {
@@ -374,6 +410,8 @@ const App: React.FC = () => {
       const res = await axios.get(`${API_BASE}/api/patients/${patient.id}/timeline`);
       setSelectedPatient(patient);
       setPatientTimeline(res.data.interactions || []);
+      setReplyWindow(res.data.reply_window || null);
+      setSendError(null);
       setShowPatientModal(false);
       setWhatsappMessageInput('');
     } catch (err) {
@@ -388,8 +426,9 @@ const App: React.FC = () => {
   }, [selectedPatient]);
 
   const sendWhatsAppMessage = async () => {
-    if (!selectedPatient || !whatsappMessageInput.trim()) return;
+    if (!selectedPatient || !whatsappMessageInput.trim() || replyWindow?.open === false) return;
     setSendingMessage(true);
+    setSendError(null);
     try {
       await axios.post(`${API_BASE}/api/send-message`, {
         patient_id: selectedPatient.id,
@@ -398,8 +437,12 @@ const App: React.FC = () => {
       setWhatsappMessageInput('');
       const res = await axios.get(`${API_BASE}/api/patients/${selectedPatient.id}/timeline`);
       setPatientTimeline(res.data.interactions || []);
-    } catch (err) {
+      setReplyWindow(res.data.reply_window || null);
+    } catch (err: any) {
       console.error('Error sending message:', err);
+      const data = err.response?.data;
+      if (data?.reply_window) setReplyWindow(data.reply_window);
+      setSendError(data?.message || data?.error || 'Message could not be sent.');
     } finally {
       setSendingMessage(false);
     }
@@ -728,6 +771,17 @@ const App: React.FC = () => {
 
   return (
     <div className="flex min-h-screen bg-slate-50">
+      {passwordModal !== 'closed' && (
+        <ChangePasswordModal
+          apiBase={API_BASE}
+          required={passwordModal === 'required'}
+          onClose={() => setPasswordModal('closed')}
+          onChanged={() => {
+            localStorage.removeItem('crm_pw_change_required');
+            handleLogout();
+          }}
+        />
+      )}
       {/* Sidebar */}
       <aside className="w-72 sidebar-gradient fixed h-screen flex flex-col text-white">
         {/* Logo */}
@@ -780,6 +834,13 @@ const App: React.FC = () => {
               <p className="text-xs text-cyan-100 opacity-70 uppercase tracking-tighter">{user?.role || 'Staff'}</p>
             </div>
           </div>
+          <button
+            onClick={() => setPasswordModal('optional')}
+            className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-white/60 hover:text-white hover:bg-white/10 transition-all font-medium text-sm border border-transparent hover:border-white/10"
+          >
+            <Lock size={16} />
+            <span>Change Password</span>
+          </button>
           <button
             onClick={handleLogout}
             className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-white/60 hover:text-white hover:bg-white/10 transition-all font-medium text-sm border border-transparent hover:border-white/10"
@@ -2153,19 +2214,36 @@ const App: React.FC = () => {
 
                         {/* Message Input */}
                         <div className="flex-shrink-0 p-4 border-t border-slate-100">
+                          {replyWindow?.open === false ? (
+                            <div className="mb-3 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-800">
+                              <p className="font-semibold">Can't send a WhatsApp reply right now</p>
+                              <p>
+                                This patient hasn't messaged in the last 24 hours, so WhatsApp won't deliver a typed reply.
+                                Call the patient{selectedPatient?.phone || selectedPatient?.external_id ? ` (${selectedPatient?.phone || selectedPatient?.external_id})` : ''}, or wait until they message again.
+                              </p>
+                            </div>
+                          ) : replyWindow?.closes_at && replyWindow.closes_at * 1000 - Date.now() < 3 * 3600 * 1000 ? (
+                            <p className="mb-2 text-xs text-amber-600">
+                              Reply window closes at {new Date(replyWindow.closes_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.
+                            </p>
+                          ) : null}
+                          {sendError && replyWindow?.open !== false && (
+                            <p className="mb-2 text-sm text-rose-600">{sendError}</p>
+                          )}
                           <div className="flex gap-3">
                             <input
                               type="text"
                               value={whatsappMessageInput}
                               onChange={(e) => setWhatsappMessageInput(e.target.value)}
                               onKeyDown={(e) => e.key === 'Enter' && sendWhatsAppMessage()}
-                              placeholder="Type a message to send..."
+                              placeholder={replyWindow?.open === false ? 'Reply window closed' : 'Type a message to send...'}
+                              disabled={replyWindow?.open === false}
                               className="input flex-1"
                             />
                             <button
                               type="button"
                               onClick={sendWhatsAppMessage}
-                              disabled={sendingMessage || !whatsappMessageInput.trim()}
+                              disabled={sendingMessage || !whatsappMessageInput.trim() || replyWindow?.open === false}
                               className="btn btn-primary"
                             >
                               <Send size={18} />

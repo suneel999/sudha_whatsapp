@@ -89,4 +89,3 @@ If webhook GET verifies but POST never appears, the message is not reaching your
 | GET | `/webhook` | Meta verify |
 | POST | `/webhook` | Incoming WhatsApp messages |
 | GET | `/health` | App health |
-| POST | `/flow` | WhatsApp Flows (not required for Sudha button flows) |
