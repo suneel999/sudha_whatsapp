@@ -138,6 +138,21 @@ def init_database():
         _add_column_if_not_exists(cursor, 'appointments', 'cancelled_by', "TEXT")
         _add_column_if_not_exists(cursor, 'appointments', 'cancelled_at', "REAL")
         _add_column_if_not_exists(cursor, 'appointments', 'reminder_sent_at', "REAL")
+        _add_column_if_not_exists(cursor, 'appointments', 'age', "TEXT")
+
+        # ============ STAFF SLOT BLOCKS (doctor leave, busy hours) ============
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS slot_blocks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL,
+                time TEXT,
+                department TEXT,
+                reason TEXT,
+                created_by TEXT,
+                created_at REAL
+            )
+        ''')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_slot_blocks_date ON slot_blocks(date)')
         
         # Index for faster lookups (only if columns exist)
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_appointments_user ON appointments(user_id)')
@@ -446,6 +461,7 @@ def save_appointment(
     source: str = 'whatsapp',
     patient_identifier: str = None,
     notes: str = None,
+    age: str = None,
 ) -> bool:
     """Save a new appointment to database."""
     try:
@@ -467,11 +483,11 @@ def save_appointment(
             cursor.execute('''
                 INSERT INTO appointments 
                 (booking_id, user_id, patient_name, phone, department, department_name, 
-                 doctor, date, time, clinic_id, service_type, source, patient_identifier, notes)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 doctor, date, time, clinic_id, service_type, source, patient_identifier, notes, age)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (booking_id, user_id, patient_name, phone, department, department_name,
                   doctor, normalized_date, time_slot, clinic_id, service_type, source,
-                  patient_identifier, notes))
+                  patient_identifier, notes, age))
 
             # Keep CRM profile linked with hospital-side patient ID when provided.
             if patient_identifier and str(patient_identifier).strip():
@@ -546,6 +562,50 @@ def get_slot_bookings(date: str, department: str = None, exclude_booking_id: str
     except Exception as e:
         logger.error(f"Error counting slot bookings: {e}")
         return {}
+
+
+def get_appointment(booking_id: str) -> Optional[Dict]:
+    try:
+        with get_connection() as conn:
+            row = conn.execute('SELECT * FROM appointments WHERE booking_id = ?', (booking_id,)).fetchone()
+            return dict(row) if row else None
+    except Exception as e:
+        logger.error(f"Error loading appointment: {e}")
+        return None
+
+
+def get_upcoming_user_appointments(user_id: str, today: str) -> List[Dict]:
+    """Confirmed appointments for this WhatsApp user from `today` onwards, soonest first."""
+    try:
+        with get_connection() as conn:
+            rows = conn.execute(
+                """SELECT * FROM appointments
+                   WHERE user_id = ? AND status = 'confirmed' AND date >= ?
+                   ORDER BY date ASC, time ASC""",
+                (user_id, today),
+            ).fetchall()
+            return [dict(r) for r in rows]
+    except Exception as e:
+        logger.error(f"Error loading upcoming appointments: {e}")
+        return []
+
+
+def get_recent_patient_profiles(user_id: str, limit: int = 2) -> List[Dict]:
+    """Distinct (name, age) this WhatsApp number booked for before, newest first."""
+    try:
+        with get_connection() as conn:
+            rows = conn.execute(
+                """SELECT patient_name, age, MAX(created_at) AS last FROM appointments
+                   WHERE user_id = ? AND patient_name IS NOT NULL AND TRIM(patient_name) != ''
+                     AND age IS NOT NULL AND TRIM(age) != ''
+                   GROUP BY LOWER(TRIM(patient_name)), age
+                   ORDER BY last DESC LIMIT ?""",
+                (user_id, limit),
+            ).fetchall()
+            return [{"name": r["patient_name"], "age": r["age"]} for r in rows]
+    except Exception as e:
+        logger.error(f"Error loading patient profiles: {e}")
+        return []
 
 
 def get_appointments_needing_reminder(date: str) -> List[Dict]:

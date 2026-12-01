@@ -93,6 +93,23 @@ def send_text_message(to: str, message: str, phone_number_id: str = None) -> boo
     return success
 
 
+def send_location_message(to: str, latitude: float, longitude: float, name: str = None,
+                          address: str = None, phone_number_id: str = None) -> bool:
+    """Send a map pin the patient can tap for directions."""
+    phone_number_id, token = _get_credentials(phone_number_id)
+    if not phone_number_id or not token:
+        logger.error("WhatsApp credentials not configured")
+        return False
+    to = str(to).strip().lstrip('+').replace(' ', '')
+    location = {'latitude': latitude, 'longitude': longitude}
+    if name:
+        location['name'] = name
+    if address:
+        location['address'] = address
+    payload = {'messaging_product': 'whatsapp', 'to': to, 'type': 'location', 'location': location}
+    return _make_request(f"{GRAPH_API_URL}/{phone_number_id}/messages", payload)
+
+
 def send_template_message(
     to: str,
     template_name: str,

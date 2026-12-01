@@ -4,12 +4,16 @@ Conversational WhatsApp assistant for **Sudha Hospital**, plus a staff CRM dashb
 
 ## What patients can do
 
-1. **Out Patient** — collect details, choose concern (Pregnancy / Post Delivery / Menstrual / Infertility / Menopause / Cancer Screening / Wellness), book appointment  
-2. **Ultrasound** — pregnant / non-pregnant scans, book appointment  
-3. **Lab Services** — select test, book appointment  
-4. **Location** — hospital address & map  
-5. **About Hospital** — website and hospital info  
-6. **Admission** — obstetric / gynecological surgery enquiry, or contact reception  
+Booking is the same short path for every service:
+
+**Service → Name → Age → Date → Time → Confirm**
+
+1. **Out Patient**, **Ultrasound**, **Lab Services** — pick the visit / scan / test, then book. Returning patients tap their saved name instead of typing it. Name and age can be typed together ("Ravi Kumar 45").
+2. **My Appointments** — see upcoming bookings, reschedule or cancel. The confirmation message also has Reschedule / Cancel buttons that work any time.
+3. **Location**, **About Hospital**
+4. **Admission** — surgery enquiry (staff call back), or contact reception
+
+Timings: Mon–Sat 9 AM – 1 PM and 5 PM – 8 PM, Sunday 10 AM – 2 PM, in 1-hour slots, 3 patients per hour per service. Hours that are over, full or blocked by staff are never offered.
 
 Bookings are saved to SQLite and staff see them in the CRM (and optionally get a WhatsApp alert).
 
@@ -27,6 +31,18 @@ python app.py
 
 Health check: `GET /health` · CRM: `http://localhost:8000/crm`
 
+## Staff panel (`/crm`)
+
+Three tabs, built for the front desk:
+
+- **Appointments** — one day at a time (Today / Tomorrow / pick a date), filter by service and status. Each hour shows how many places are booked (e.g. `Out Patient 2/3`). For each patient: **Done**, **Not came**, **Reschedule**, **Cancel**. **+ New appointment** for walk-ins and phone calls.
+  - **Block hour** / **Block whole day** (all services or one) — patients can no longer book that time. If patients are already booked, the panel lists them with Call / Reschedule buttons. Tap a block to unblock.
+  - If the patient messaged in the last 24 hours, they get a WhatsApp message when staff reschedule or cancel; otherwise the panel asks staff to call.
+- **Enquiries** — admission enquiries: New → Called → Closed.
+- **Messages** — WhatsApp chats; reply (within WhatsApp's 24-hour window) and switch the bot off for a patient.
+
+The search box at the top finds any appointment by name, phone or booking ID.
+
 ## CRM users
 
 There is no built-in password. On first start, set `CRM_ADMIN_PASSWORD` in `.env` to create the `admin` user, then remove it from `.env` after logging in.
@@ -37,7 +53,7 @@ python manage_users.py create reception1 --name "Front Desk"
 python manage_users.py set-password admin
 ```
 
-Admins can also add users and reset passwords through `/api/auth/users`. Anyone can change their own password from the dashboard sidebar. A login with a weak or default password is forced to change it.
+Admins can also add users and reset passwords through `/api/auth/users`. Anyone can change their own password from the account menu (top right). A login with a weak or default password is forced to change it.
 
 Security behaviour:
 - 5 failed logins (per IP or per username) lock login for 15 minutes.
@@ -50,9 +66,10 @@ Set in `config.py` (`CLINICS["default"]`) and `.env`:
 
 | Setting | Meaning |
 |---|---|
-| `slot_capacity` / `SLOT_CAPACITY` | Max patients per time slot, per department. Full slots and fully booked days are hidden. |
-| `same_day_booking`, `same_day_buffer_minutes` | Offer today's remaining slots (at least 60 min from now). |
-| `closed_weekdays` | Default: Sunday closed. |
+| `sessions`, `slot_minutes` | Morning 9–1 and evening 5–8, in 60-minute slots. |
+| `slot_capacity` / `SLOT_CAPACITY` | Patients per hour, per service (default 3). Full hours and fully booked days are hidden. |
+| `same_day_booking`, `same_day_buffer_minutes` | Offer today's remaining hours (starting at least 15 min from now). |
+| `weekday_sessions`, `closed_weekdays` | Different hours for a weekday (Sunday 10–2), or days fully closed (default: none). |
 | `holidays` / `HOLIDAYS` | Closed dates, `YYYY-MM-DD`, comma-separated in `.env`. |
 
 The slot is re-checked when the patient taps it, so two people can't take the last place at the same time.
@@ -79,7 +96,10 @@ WhatsApp only delivers free-text messages within 24 hours of the patient's last 
 | `message_router.py` | State + payload routing |
 | `state_machine.py` | Session / sub-states |
 | `button_payloads.py` | Stable button IDs |
-| `handlers/*` | OPD, Ultrasound, Lab, IPD/Admission, shared booking (Pharmacy handler kept but not in menu) |
+| `handlers/booking_flow.py` | One booking flow for Out Patient, Ultrasound and Lab; My Appointments, reschedule, cancel |
+| `handlers/ipd_handler.py`, `handlers/common_booking.py` | Admission enquiries; main menu, name/age parsing |
+| `schedule.py` | Hourly slots, capacity, staff blocks, available dates |
+| `staff_api.py` | Front-desk API used by the staff panel (`/api/desk/*`) |
 | `database.py` | SQLite (WAL mode): appointments, enquiries, prescriptions, notifications, CRM users |
 | `auth_api.py` / `dashboard_api.py` | CRM login and dashboard REST API |
 | `staff_alerts.py` | WhatsApp alerts to staff |

@@ -12,6 +12,7 @@ class MainMenuPayload:
     LOCATION = "MENU_LOCATION"
     ABOUT = "MENU_ABOUT"
     IPD = "MENU_IPD"
+    MY_APPOINTMENTS = "MENU_MY_APPTS"
     # Legacy (removed from menu)
     PHARMACY = "MENU_PHARMACY"
 
@@ -106,6 +107,19 @@ class IPDPayload:
 
 
 class BookingPayload:
+    # New booking
+    CONFIRM = "BOOK_CONFIRM"
+    CHANGE_TIME = "BOOK_CHANGE_TIME"
+    CHANGE_DATE = "BOOK_CHANGE_DATE"
+    PATIENT_NEW = "BOOK_PATIENT_NEW"
+    PATIENT_PREFIX = "BOOK_PATIENT_"          # + index of a saved patient
+    # Manage an existing booking (booking id after the colon, so old messages keep working)
+    RESCHEDULE_PREFIX = "BOOK_RESCHEDULE:"
+    CANCEL_PREFIX = "BOOK_CANCEL:"
+    CANCEL_YES_PREFIX = "BOOK_CANCEL_YES:"
+    PICK_PREFIX = "BOOK_PICK:"
+    KEEP = "BOOK_KEEP"
+    # Legacy ids from older messages
     MODIFY = "BOOK_MODIFY"
     CANCEL = "BOOK_CANCEL"
     CONFIRM_CANCEL_YES = "BOOK_CANCEL_YES"
@@ -142,7 +156,7 @@ OPD_SYMPTOM_MAP = {
 }
 
 US_PREGNANT_SCAN_MAP = {
-    UltrasoundPayload.SCAN_LOCATION: {"id": "location", "name": "Location of Pregnancy Scan"},
+    UltrasoundPayload.SCAN_LOCATION: {"id": "location", "name": "Location of Pregnancy Scan", "short": "Early Pregnancy Scan"},
     UltrasoundPayload.SCAN_CARDIAC: {"id": "cardiac", "name": "Cardiac Activity Scan"},
     UltrasoundPayload.SCAN_NT: {"id": "nt", "name": "NT Scan"},
     UltrasoundPayload.SCAN_TIFFA: {"id": "tiffa", "name": "TIFFA Scan"},
@@ -204,106 +218,6 @@ GLOBAL_PAYLOADS: Set[str] = {
     GlobalPayload.HELP,
 }
 
-VALID_PAYLOADS_BY_STATE: Dict[str, Set[str]] = {
-    "MAIN_MENU": {
-        MainMenuPayload.OPD,
-        MainMenuPayload.ULTRASOUND,
-        MainMenuPayload.LAB,
-        MainMenuPayload.LOCATION,
-        MainMenuPayload.ABOUT,
-        MainMenuPayload.IPD,
-        MainMenuPayload.PHARMACY,
-        GlobalPayload.HELP,
-    },
-    "OPD_FLOW": {
-        OPDPayload.MARRIED,
-        OPDPayload.UNMARRIED,
-        *OPD_CONCERN_MAP.keys(),
-        OPDPayload.PREGNANT_YES,
-        OPDPayload.PREGNANT_NO,
-        OPDPayload.TRIMESTER_1,
-        OPDPayload.TRIMESTER_2,
-        OPDPayload.TRIMESTER_3,
-        OPDPayload.SYMPTOM_IRREGULAR,
-        OPDPayload.SYMPTOM_HEAVY,
-        OPDPayload.SYMPTOM_PAINFUL,
-        OPDPayload.SYMPTOM_MISSED,
-        OPDPayload.SYMPTOMS_DONE,
-        OPDPayload.SYMPTOMS_SKIP,
-        OPDPayload.CONFIRM_YES,
-        OPDPayload.CONFIRM_NO,
-        OPDPayload.BACK_TO_MENU,
-        GlobalPayload.MAIN_MENU,
-        GlobalPayload.CANCEL,
-    },
-    "ULTRASOUND_FLOW": {
-        UltrasoundPayload.PREGNANT,
-        UltrasoundPayload.NON_PREGNANT,
-        *US_PREGNANT_SCAN_MAP.keys(),
-        *US_NON_PREGNANT_SCAN_MAP.keys(),
-        UltrasoundPayload.SKIP_DOCTOR_REF,
-        UltrasoundPayload.CONFIRM_YES,
-        UltrasoundPayload.CONFIRM_NO,
-        UltrasoundPayload.BACK_TO_MENU,
-        GlobalPayload.MAIN_MENU,
-        GlobalPayload.CANCEL,
-    },
-    "LAB_FLOW": {
-        *LAB_TEST_MAP.keys(),
-        LabPayload.SKIP_DOCTOR_REF,
-        LabPayload.CONFIRM_YES,
-        LabPayload.CONFIRM_NO,
-        LabPayload.BACK_TO_MENU,
-        GlobalPayload.MAIN_MENU,
-        GlobalPayload.CANCEL,
-    },
-    "PHARMACY_FLOW": {
-        PharmacyPayload.AVAILABILITY,
-        PharmacyPayload.UPLOAD,
-        PharmacyPayload.CONTACT,
-        PharmacyPayload.BACK_TO_MENU,
-        GlobalPayload.MAIN_MENU,
-        GlobalPayload.CANCEL,
-    },
-    "IPD_FLOW": {
-        *IPD_MENU_MAP.keys(),
-        *IPD_SURGERY_GROUP_MAP.keys(),
-        *IPD_SURGERY_MAP.keys(),
-        IPDPayload.ROOM,
-        IPDPayload.INSURANCE,
-        IPDPayload.BILLING,
-        IPDPayload.SKIP_HOSPITAL_ID,
-        IPDPayload.BACK_TO_MENU,
-        GlobalPayload.MAIN_MENU,
-        GlobalPayload.CANCEL,
-    },
-    "POST_BOOKING": {
-        BookingPayload.MODIFY,
-        BookingPayload.CANCEL,
-        BookingPayload.CONFIRM_CANCEL_YES,
-        BookingPayload.CONFIRM_CANCEL_NO,
-        GlobalPayload.MAIN_MENU,
-        GlobalPayload.CANCEL,
-    },
-}
-
-
-def is_valid_payload(payload: str, current_state: str) -> bool:
-    if payload in GLOBAL_PAYLOADS:
-        return True
-
-    if payload.startswith("DATE_") or payload.startswith("TIME_"):
-        return current_state in {
-            "OPD_FLOW",
-            "ULTRASOUND_FLOW",
-            "LAB_FLOW",
-            "POST_BOOKING",
-        }
-
-    valid_payloads = VALID_PAYLOADS_BY_STATE.get(current_state, set())
-    return payload in valid_payloads
-
-
 def is_button_payload(message: str) -> bool:
     if not message:
         return False
@@ -330,6 +244,14 @@ def get_main_menu_payload_from_text(message: str) -> Optional[str]:
         "4": MainMenuPayload.LOCATION,
         "5": MainMenuPayload.ABOUT,
         "6": MainMenuPayload.IPD,
+        "my appointment": MainMenuPayload.MY_APPOINTMENTS,
+        "my appointments": MainMenuPayload.MY_APPOINTMENTS,
+        "appointment": MainMenuPayload.MY_APPOINTMENTS,
+        "reschedule": MainMenuPayload.MY_APPOINTMENTS,
+        "change appointment": MainMenuPayload.MY_APPOINTMENTS,
+        "cancel appointment": MainMenuPayload.MY_APPOINTMENTS,
+        "booking": MainMenuPayload.MY_APPOINTMENTS,
+        "my booking": MainMenuPayload.MY_APPOINTMENTS,
         "opd": MainMenuPayload.OPD,
         "out patient": MainMenuPayload.OPD,
         "outpatient": MainMenuPayload.OPD,

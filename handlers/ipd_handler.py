@@ -12,7 +12,7 @@ from button_payloads import (
     IPD_SURGERY_MAP,
 )
 from database import notify_staff, save_enquiry
-from handlers.common_booking import generate_booking_id, validate_name
+from handlers.common_booking import generate_booking_id, parse_name, validate_name
 from state_machine import Session, SubState
 
 RECEPTION_TEL = "tel:+918143800624"
@@ -135,7 +135,7 @@ def handle_ipd_flow(
         if message in IPD_MENU_MAP:
             session.set_context("enquiry_type", IPD_MENU_MAP[message]["name"])
             session.set_sub_state(SubState.ENTER_NAME)
-            return {"text": "Type your *Name*:"}, False, None
+            return {"text": "Please type the *patient's name*.\n\nExample: Anitha"}, False, None
 
         return start_ipd_prompt(), False, None
 
@@ -156,7 +156,7 @@ def handle_ipd_flow(
         session.set_context("enquiry_type", f"Admission — {surgery['name']}")
         session.set_context("service", surgery["name"])
         session.set_sub_state(SubState.ENTER_NAME)
-        return {"text": f"✅ {surgery['name']}\n\nType your *Name*:"}, False, None
+        return {"text": f"✅ {surgery['name']}\n\nPlease type the *patient's name*.\n\nExample: Anitha"}, False, None
 
     if sub == SubState.ENTER_NAME.value:
         if is_button:
@@ -167,7 +167,7 @@ def handle_ipd_flow(
 
         phone_digits = "".join(ch for ch in session.user_id if ch.isdigit())
         phone = phone_digits[-10:] if len(phone_digits) >= 10 else phone_digits
-        session.set_context("patient_name", message.strip())
+        session.set_context("patient_name", parse_name(message)[0] or message.strip())
         session.set_context("phone", phone)
 
         enquiry_id = generate_booking_id("IPD")

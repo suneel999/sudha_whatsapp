@@ -72,7 +72,12 @@ class SubState(Enum):
     ENTER_PHONE = "ENTER_PHONE"
     ENTER_HOSPITAL_ID = "ENTER_HOSPITAL_ID"
 
-    # Booking
+    # Booking (shared by Out Patient / Ultrasound / Lab)
+    SELECT_SERVICE = "SELECT_SERVICE"
+    CHOOSE_PATIENT = "CHOOSE_PATIENT"
+    # Manage an existing booking
+    MANAGE = "MANAGE"
+    PICK_BOOKING = "PICK_BOOKING"
     SELECT_DATE = "SELECT_DATE"
     SELECT_TIME = "SELECT_TIME"
     CONFIRM = "CONFIRM"
@@ -224,7 +229,7 @@ def _save_session(session: Session):
 
 def start_opd_flow(user_id: str) -> Session:
     session = get_session(user_id)
-    session.set_state(ConversationState.OPD_FLOW, SubState.SELECT_CONCERN)
+    session.set_state(ConversationState.OPD_FLOW, SubState.SELECT_SERVICE)
     session.clear_context()
     session.set_context("department", "Out Patient Services")
     _save_session(session)
@@ -234,7 +239,7 @@ def start_opd_flow(user_id: str) -> Session:
 
 def start_ultrasound_flow(user_id: str) -> Session:
     session = get_session(user_id)
-    session.set_state(ConversationState.ULTRASOUND_FLOW, SubState.SELECT_US_TYPE)
+    session.set_state(ConversationState.ULTRASOUND_FLOW, SubState.SELECT_SERVICE)
     session.clear_context()
     session.set_context("department", "Ultrasound Scanning")
     _save_session(session)
@@ -244,7 +249,7 @@ def start_ultrasound_flow(user_id: str) -> Session:
 
 def start_lab_flow(user_id: str) -> Session:
     session = get_session(user_id)
-    session.set_state(ConversationState.LAB_FLOW, SubState.SELECT_TEST)
+    session.set_state(ConversationState.LAB_FLOW, SubState.SELECT_SERVICE)
     session.clear_context()
     session.set_context("department", "Lab Services")
     _save_session(session)

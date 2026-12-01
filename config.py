@@ -85,27 +85,33 @@ CLINICS = {
         "alternate_phone": "+91 63098 00624",
         "email": "info@sudhahospitalkphb.com",
         "website": "https://sudhahospitalkphb.com/",
-        "address": "Sudha Hospital, KPHB, Hyderabad",
-        "maps_url": "https://sudhahospitalkphb.com/",
-        "hours": "OPD: Mon-Sat 9:00 AM - 7:00 PM | Emergency: 24x7",
-        "time_slots": [
-            "09:00 AM", "09:30 AM", "10:00 AM", "10:30 AM", "11:00 AM", "11:30 AM",
-            "02:00 PM", "02:30 PM", "03:00 PM", "03:30 PM", "04:00 PM", "04:30 PM",
-            "05:00 PM", "05:30 PM", "06:00 PM",
-        ],
+        "address": "H.No. 16-31, MIG-II, 197, Kukatpally Housing Board Colony, KPHB Phase 9, Hyderabad, Telangana",
+        "maps_url": "https://www.google.com/maps/search/?api=1&query=Sudha+Hospital+KPHB+Phase+9+Hyderabad",
+        # Exact map pin (optional). Set HOSPITAL_LAT / HOSPITAL_LNG in .env - copy them from Google Maps
+        # (right-click the hospital > the numbers at the top). Without them a Maps link is sent.
+        "latitude": os.getenv("HOSPITAL_LAT", "").strip(),
+        "longitude": os.getenv("HOSPITAL_LNG", "").strip(),
+        "hours": "Mon-Sat: 9 AM - 1 PM and 5 PM - 8 PM | Sun: 10 AM - 2 PM | Emergency: 24x7",
         # ---- Booking rules ----
-        # Max patients per time slot, per department (key = department name, "default" for the rest).
+        # Doctor's consultation hours. One bookable slot per hour inside each session.
+        "sessions": [
+            {"name": "Morning", "start": "09:00", "end": "13:00"},
+            {"name": "Evening", "start": "17:00", "end": "20:00"},
+        ],
+        # Days with different hours (0=Mon ... 6=Sun). Sunday: 10 AM - 2 PM only.
+        "weekday_sessions": {
+            6: [{"name": "Morning", "start": "10:00", "end": "14:00"}],
+        },
+        "slot_minutes": 60,
+        # Max patients per hour, per department ("default" for the rest).
         # SLOT_CAPACITY in .env overrides "default".
         "slot_capacity": {
-            "default": 5,
-            "Out Patient Services": 5,
-            "Ultrasound Scanning": 3,
-            "Lab Services": 10,
+            "default": 3,
         },
         "booking_days_ahead": 7,          # how many bookable days to offer
-        "closed_weekdays": [6],           # 0=Mon ... 6=Sun
+        "closed_weekdays": [],            # 0=Mon ... 6=Sun (e.g. [6] to close Sundays)
         "same_day_booking": True,         # offer today while slots remain
-        "same_day_buffer_minutes": 60,    # earliest bookable slot today = now + buffer
+        "same_day_buffer_minutes": 15,    # a slot disappears this many minutes before it starts
         # Holidays / doctor leave (YYYY-MM-DD). HOLIDAYS in .env (comma-separated) adds more.
         "holidays": [],
         "services": [

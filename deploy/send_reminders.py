@@ -36,6 +36,7 @@ load_dotenv(os.path.join(ROOT, '.env'))
 
 from database import get_appointments_needing_reminder, mark_reminder_sent  # noqa: E402
 from whatsapp_client import send_template_message  # noqa: E402
+from schedule import DEPARTMENT_SHORT, label_for  # noqa: E402
 
 
 def main() -> int:
@@ -58,9 +59,9 @@ def main() -> int:
         to = appt.get('phone') or appt.get('user_id')
         params = [
             appt.get('patient_name') or 'Patient',
-            appt.get('department_name') or appt.get('department') or 'hospital',
+            DEPARTMENT_SHORT.get(appt.get('department_name'), appt.get('department_name') or 'hospital'),
             pretty_day,
-            appt.get('time') or '',
+            label_for(appt.get('time')),
             appt.get('booking_id'),
         ]
         if args.dry_run:

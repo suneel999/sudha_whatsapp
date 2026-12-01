@@ -68,6 +68,8 @@ from dashboard_api import dashboard_bp
 
 from auth_api import auth_bp
 
+from staff_api import staff_bp
+
 from database import (
     init_database, create_crm_user, count_crm_users, crm_user_has_password,
     is_patient_automation_paused,
@@ -232,6 +234,8 @@ app.register_blueprint(dashboard_bp)
 
 app.register_blueprint(auth_bp)
 
+app.register_blueprint(staff_bp)
+
 
 
 
@@ -256,6 +260,7 @@ _DASHBOARD_DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dash
 
 
 @app.route('/crm', defaults={'path': ''})
+@app.route('/crm/', defaults={'path': ''})
 @app.route('/crm/<path:path>')
 def serve_crm_dashboard(path: str):
     from flask import send_from_directory
@@ -1351,6 +1356,12 @@ def _send_response(to: str, response: any, phone_number_id: str) -> bool:
     if isinstance(response, dict):
 
         msg_text = response.get('text', '')
+
+        pin = response.get('location')
+        if pin:
+            from whatsapp_client import send_location_message
+            send_location_message(to, pin['latitude'], pin['longitude'], pin.get('name'),
+                                  pin.get('address'), phone_number_id)
 
         buttons = response.get('buttons', [])
 
