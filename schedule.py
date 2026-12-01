@@ -217,7 +217,7 @@ def day_slots(date_str: str, department: str = None, exclude_booking_id: str = N
         block = hour_block or whole_day
         n = booked.get(s["time"], 0)
         past = start < now + timedelta(minutes=buffer_min)
-        left = max(0, capacity - n)
+        left = 999 if capacity <= 0 else max(0, capacity - n)  # capacity 0 = no limit
         result.append({
             **s,
             "capacity": capacity,

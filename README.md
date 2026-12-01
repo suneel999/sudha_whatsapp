@@ -13,7 +13,7 @@ Booking is the same short path for every service:
 3. **Location**, **About Hospital**
 4. **Admission** — surgery enquiry (staff call back), or contact reception
 
-Timings: Mon–Sat 9 AM – 1 PM and 5 PM – 8 PM, Sunday 10 AM – 2 PM, in 1-hour slots, 3 patients per hour per service. Hours that are over, full or blocked by staff are never offered.
+Timings: Mon–Sat 9 AM – 1 PM and 5 PM – 8 PM, Sunday 10 AM – 2 PM, in 1-hour slots. Out Patient takes 3 patients per hour; Ultrasound and Lab have no hourly limit. Hours that are over, full or blocked by staff are never offered.
 
 Bookings are saved to SQLite and staff see them in the CRM (and optionally get a WhatsApp alert).
 
@@ -35,13 +35,22 @@ Health check: `GET /health` · CRM: `http://localhost:8000/crm`
 
 Three tabs, built for the front desk:
 
-- **Appointments** — one day at a time (Today / Tomorrow / pick a date), filter by service and status. Each hour shows how many places are booked (e.g. `Out Patient 2/3`). For each patient: **Done**, **Not came**, **Reschedule**, **Cancel**. **+ New appointment** for walk-ins and phone calls.
+- **Appointments** — a register table for one day (Today / Tomorrow / pick a date), grouped by hour. Counters at the top (Booked, To come, Done, Not came, Cancelled) double as filters; service filter for Out Patient / Ultrasound / Lab. Each row: name, age, service, phone, status, where it came from (WhatsApp / Website / Desk), a **Done** button and a ⋯ menu (Not came, Reschedule, Cancel). **+ New appointment** for walk-ins and phone calls.
   - **Block hour** / **Block whole day** (all services or one) — patients can no longer book that time. If patients are already booked, the panel lists them with Call / Reschedule buttons. Tap a block to unblock.
   - If the patient messaged in the last 24 hours, they get a WhatsApp message when staff reschedule or cancel; otherwise the panel asks staff to call.
 - **Enquiries** — admission enquiries: New → Called → Closed.
 - **Messages** — WhatsApp chats; reply (within WhatsApp's 24-hour window) and switch the bot off for a patient.
 
 The search box at the top finds any appointment by name, phone or booking ID.
+
+## Website bookings
+
+The website (`D:\sudhahospital`, sudhahospitalkphb.com) books through this server, so all appointments are in one place:
+
+- "Book an Appointment" shows live free times (`GET /api/public/availability`) and books with `POST /api/public/appointment`. Same hours, same 3-per-hour Out Patient limit, same staff blocks as WhatsApp. These bookings show in the panel tagged **Website**.
+- The contact form sends `POST /api/public/enquiry` and lands in **Enquiries**.
+- Only origins in `WEBSITE_ORIGINS` may call these from a browser; per-IP rate limit and a honeypot field stop spam.
+- If this server is unreachable, the website falls back to its Supabase `leads` table, so no request is lost.
 
 ## CRM users
 
@@ -67,7 +76,7 @@ Set in `config.py` (`CLINICS["default"]`) and `.env`:
 | Setting | Meaning |
 |---|---|
 | `sessions`, `slot_minutes` | Morning 9–1 and evening 5–8, in 60-minute slots. |
-| `slot_capacity` / `SLOT_CAPACITY` | Patients per hour, per service (default 3). Full hours and fully booked days are hidden. |
+| `slot_capacity` / `SLOT_CAPACITY` | Out Patient: 3 per hour (`SLOT_CAPACITY` overrides). Ultrasound / Lab: `0` = no limit. Full hours and fully booked days are hidden. |
 | `same_day_booking`, `same_day_buffer_minutes` | Offer today's remaining hours (starting at least 15 min from now). |
 | `weekday_sessions`, `closed_weekdays` | Different hours for a weekday (Sunday 10–2), or days fully closed (default: none). |
 | `holidays` / `HOLIDAYS` | Closed dates, `YYYY-MM-DD`, comma-separated in `.env`. |

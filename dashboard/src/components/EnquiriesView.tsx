@@ -11,6 +11,7 @@ interface Enquiry {
   enquiry_type: string | null;
   notes: string | null;
   status: string;
+  source?: string;
   created_at: number;
 }
 
@@ -59,8 +60,8 @@ const EnquiriesView: React.FC<{ onChanged: () => void }> = ({ onChanged }) => {
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="text-xl font-extrabold text-slate-900">Admission enquiries</h2>
-        <p className="text-sm text-slate-500">Patients who asked about admission or surgery on WhatsApp. Call them back.</p>
+        <h2 className="text-xl font-extrabold text-slate-900">Call-back list</h2>
+        <p className="text-sm text-slate-500">Admission / surgery enquiries from WhatsApp and contact requests from the website. Call them back.</p>
       </div>
       <div className="flex gap-2">
         {TABS.map((t) => <Chip key={t.key} active={tab === t.key} onClick={() => setTab(t.key)} count={count(t.key)}>{t.label}</Chip>)}
@@ -73,10 +74,11 @@ const EnquiriesView: React.FC<{ onChanged: () => void }> = ({ onChanged }) => {
         {shown.map((e) => {
           const phone = phoneOf(e);
           return (
-            <div key={e.enquiry_id} className="rounded-2xl bg-white border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center gap-3">
+            <div key={e.enquiry_id} className="rounded-xl bg-white border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center gap-3">
               <div className="flex-1 min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-bold text-slate-900">{e.patient_name || 'Patient'}</span>
+                  <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${e.source === 'website' ? 'bg-indigo-100 text-indigo-800' : 'bg-green-100 text-green-800'}`}>{e.source === 'website' ? 'Website' : 'WhatsApp'}</span>
                   <span className="text-xs text-slate-400">{timeAgo(e.created_at)}</span>
                 </div>
                 <p className="text-sm text-slate-700">{e.enquiry_type || 'Admission enquiry'}</p>

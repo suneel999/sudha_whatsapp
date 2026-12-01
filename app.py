@@ -70,6 +70,8 @@ from auth_api import auth_bp
 
 from staff_api import staff_bp
 
+from website_api import website_bp
+
 from database import (
     init_database, create_crm_user, count_crm_users, crm_user_has_password,
     is_patient_automation_paused,
@@ -203,7 +205,14 @@ app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 _CORS_ORIGINS = [o.strip() for o in os.getenv(
     'CORS_ORIGINS', 'https://chat.sudhahospitalkphb.com,http://localhost:5173'
 ).split(',') if o.strip()]
-CORS(app, resources={r"/api/*": {"origins": _CORS_ORIGINS}}, supports_credentials=True)
+# The public website (booking / contact forms) may call /api/public/* only.
+_WEBSITE_ORIGINS = [o.strip() for o in os.getenv(
+    'WEBSITE_ORIGINS', 'https://sudhahospitalkphb.com,https://www.sudhahospitalkphb.com,http://localhost:3000'
+).split(',') if o.strip()]
+CORS(app, resources={
+    r"/api/public/*": {"origins": _WEBSITE_ORIGINS},
+    r"/api/*": {"origins": _CORS_ORIGINS, "supports_credentials": True},
+})
 
 
 
@@ -235,6 +244,8 @@ app.register_blueprint(dashboard_bp)
 app.register_blueprint(auth_bp)
 
 app.register_blueprint(staff_bp)
+
+app.register_blueprint(website_bp)
 
 
 

@@ -122,7 +122,7 @@ export const SlotPicker: React.FC<{
                     >
                       <span className="block font-bold text-sm">{x.label}</span>
                       <span className={`block text-xs ${selected ? 'text-teal-100' : full ? 'text-slate-400' : 'text-emerald-700'}`}>
-                        {x.blocked ? 'Blocked' : x.left <= 0 ? 'Full' : `${x.left} free`}
+                        {x.blocked ? 'Blocked' : x.left <= 0 ? 'Full' : x.capacity <= 0 ? 'Open' : `${x.left} free`}
                       </span>
                     </button>
                   );

@@ -1,27 +1,30 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Lock, Phone, Plus, Printer, Unlock } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Lock, MoreVertical, Phone, Plus, Printer, Unlock } from 'lucide-react';
 import {
   api, addDays, errorText, isoDate, DEPT_COLORS,
   type Appointment, type Block, type DayView, type DaySlot, type DeskConfig,
 } from '../api';
-import { Chip, Toast } from './ui';
+import { Toast } from './ui';
 import { BlockModal, NewAppointmentModal, RescheduleModal } from './AppointmentModals';
 
-type StatusFilter = 'all' | 'confirmed' | 'completed' | 'cancelled';
+type StatusFilter = 'all' | 'confirmed' | 'completed' | 'no-show' | 'cancelled';
 
-const STATUS_PILL: Record<string, { label: string; cls: string }> = {
-  confirmed: { label: 'To come', cls: 'bg-sky-100 text-sky-800' },
-  completed: { label: 'Done', cls: 'bg-emerald-100 text-emerald-800' },
-  'no-show': { label: 'Not came', cls: 'bg-orange-100 text-orange-800' },
-  cancelled: { label: 'Cancelled', cls: 'bg-slate-200 text-slate-600 line-through' },
+const STATUS: Record<string, { label: string; cls: string }> = {
+  confirmed: { label: 'To come', cls: 'bg-sky-50 text-sky-700 ring-sky-200' },
+  completed: { label: 'Done', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+  'no-show': { label: 'Not came', cls: 'bg-orange-50 text-orange-700 ring-orange-200' },
+  cancelled: { label: 'Cancelled', cls: 'bg-slate-100 text-slate-500 ring-slate-200' },
 };
 
-/** "9–10 AM" … "12–1 PM" -> "9 AM – 1 PM" */
+const SOURCE: Record<string, string> = { whatsapp: 'WhatsApp', website: 'Website', staff: 'Desk' };
+
+const GRID = 'md:grid md:grid-cols-[minmax(0,1.4fr)_minmax(0,1.4fr)_128px_92px_132px] md:items-center md:gap-3';
+
+/** "09:00 AM" + last label "12–1 PM" -> "9 AM – 1 PM" */
 function sessionRange(slots: DaySlot[]): string {
   if (!slots.length) return '';
   const start = slots[0].time.replace(':00', '').replace(/^0/, '');
-  const lastLabel = slots[slots.length - 1].label;
-  const end = lastLabel.split('–').pop() || '';
+  const end = slots[slots.length - 1].label.split('–').pop() || '';
   return `${start} – ${end}`;
 }
 
@@ -35,6 +38,7 @@ const AppointmentsView: React.FC<{
   const [day, setDay] = useState<DayView | null>(null);
   const [dept, setDept] = useState('');
   const [status, setStatus] = useState<StatusFilter>('all');
+  const [showEmpty, setShowEmpty] = useState(true);
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
   const [newOpen, setNewOpen] = useState(false);
   const [moving, setMoving] = useState<Appointment | null>(null);
@@ -48,8 +52,7 @@ const AppointmentsView: React.FC<{
 
   const load = useCallback(async (d: string) => {
     try {
-      const r = await api.get('/api/desk/day', { params: { date: d } });
-      setDay(r.data);
+      setDay((await api.get('/api/desk/day', { params: { date: d } })).data);
     } catch (err) {
       say(errorText(err, 'Could not load appointments.'), 'error');
     }
@@ -97,116 +100,161 @@ const AppointmentsView: React.FC<{
     }
   };
 
-  const matches = (a: Appointment) =>
-    (!dept || a.department === dept) &&
-    (status === 'all' ||
-      (status === 'confirmed' && a.status === 'confirmed') ||
-      (status === 'completed' && (a.status === 'completed' || a.status === 'no-show')) ||
-      (status === 'cancelled' && a.status === 'cancelled'));
-
+  const inDept = (a: Appointment) => !dept || a.department === dept;
+  const matches = (a: Appointment) => inDept(a) && (status === 'all' ? true : a.status === status);
   const blockApplies = (b: Block) => !dept || !b.department || b.department === dept;
   const deptShort = (key: string | null) => config.departments.find((d) => d.key === key)?.short || 'All services';
 
-  const allAppts = day ? [...day.slots.flatMap((s) => s.appointments), ...day.other_appointments] : [];
-  const countFor = (f: StatusFilter) =>
-    allAppts.filter((a) => (!dept || a.department === dept) && (f === 'all' ? a.status !== 'cancelled' :
-      f === 'completed' ? a.status === 'completed' || a.status === 'no-show' : a.status === f)).length;
+  const all = day ? [...day.slots.flatMap((s) => s.appointments), ...day.other_appointments].filter(inDept) : [];
+  const count = (s: StatusFilter) => (s === 'all' ? all.filter((a) => a.status !== 'cancelled') : all.filter((a) => a.status === s)).length;
+  const stats: { key: StatusFilter; label: string; tone: string }[] = [
+    { key: 'all', label: 'Booked', tone: 'text-slate-900' },
+    { key: 'confirmed', label: 'To come', tone: 'text-sky-700' },
+    { key: 'completed', label: 'Done', tone: 'text-emerald-700' },
+    { key: 'no-show', label: 'Not came', tone: 'text-orange-700' },
+    { key: 'cancelled', label: 'Cancelled', tone: 'text-slate-500' },
+  ];
+
+  const opd = config.departments[0]?.key;
+  const capText = (s: DaySlot) => {
+    if (dept && (day?.capacity[dept] || 0) <= 0) return `${s.booked[dept] || 0} booked`;
+    const key = dept || opd;
+    const n = s.booked[key] || 0;
+    const cap = day?.capacity[key] || 0;
+    const others = dept ? 0 : config.departments.slice(1).reduce((t, d) => t + (s.booked[d.key] || 0), 0);
+    return `OP ${n}/${cap}${others ? ` · +${others} scan/lab` : ''}`;
+  };
+  const isFull = (s: DaySlot) => {
+    const key = dept || opd;
+    const cap = day?.capacity[key] || 0;
+    return cap > 0 && (s.booked[key] || 0) >= cap;
+  };
 
   return (
     <div className="space-y-4">
-      {/* Date bar */}
+      {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2 print:hidden">
-        <button onClick={() => setDate(addDays(date, -1))} className="p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50" aria-label="Previous day">
-          <ChevronLeft size={20} />
-        </button>
-        <Chip active={date === today} onClick={() => setDate(today)}>Today</Chip>
-        <Chip active={date === addDays(today, 1)} onClick={() => setDate(addDays(today, 1))}>Tomorrow</Chip>
-        <button onClick={() => setDate(addDays(date, 1))} className="p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50" aria-label="Next day">
-          <ChevronRight size={20} />
-        </button>
+        <div className="inline-flex rounded-lg border border-slate-300 bg-white overflow-hidden">
+          <button onClick={() => setDate(addDays(date, -1))} className="px-2.5 py-2 hover:bg-slate-50 border-r border-slate-200" aria-label="Previous day"><ChevronLeft size={18} /></button>
+          <button onClick={() => setDate(today)} className={`px-3 py-2 text-sm font-semibold border-r border-slate-200 ${date === today ? 'bg-teal-700 text-white' : 'hover:bg-slate-50'}`}>Today</button>
+          <button onClick={() => setDate(addDays(today, 1))} className={`px-3 py-2 text-sm font-semibold border-r border-slate-200 ${date === addDays(today, 1) ? 'bg-teal-700 text-white' : 'hover:bg-slate-50'}`}>Tomorrow</button>
+          <button onClick={() => setDate(addDays(date, 1))} className="px-2.5 py-2 hover:bg-slate-50" aria-label="Next day"><ChevronRight size={18} /></button>
+        </div>
         <input type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)}
-          className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm" />
-        <button onClick={() => setNewOpen(true)}
-          className="ml-auto inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold">
-          <Plus size={18} /> New appointment
-        </button>
+          className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm" />
+        <div className="ml-auto flex items-center gap-2">
+          <button onClick={() => window.print()} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold hover:bg-slate-50">
+            <Printer size={16} /> Print
+          </button>
+          <button onClick={() => setNewOpen(true)} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-sm font-bold">
+            <Plus size={16} /> New appointment
+          </button>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-xl font-extrabold text-slate-900">{day?.long_label || ' '}</h2>
-        <div className="flex items-center gap-4 print:hidden">
-          <button onClick={() => window.print()} className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:underline">
-            <Printer size={15} /> Print list
+        {day && !day.closed && (
+          <button onClick={() => setBlocking({})} className="inline-flex items-center gap-1.5 text-sm font-semibold text-rose-700 hover:underline print:hidden">
+            <Lock size={15} /> Block whole day
           </button>
-          {day && !day.closed && (
-            <button onClick={() => setBlocking({})} className="inline-flex items-center gap-1.5 text-sm font-semibold text-rose-700 hover:underline">
-              <Lock size={15} /> Block whole day
-            </button>
-          )}
-        </div>
+        )}
       </div>
 
-      {/* Filters */}
-      <div className="flex flex-wrap gap-2 print:hidden">
-        <Chip active={dept === ''} onClick={() => setDept('')}>All services</Chip>
-        {config.departments.map((d) => (
-          <Chip key={d.key} active={dept === d.key} onClick={() => setDept(d.key)}>{d.short}</Chip>
+      {/* Stats = status filter */}
+      <div className="grid grid-cols-5 gap-2 print:hidden">
+        {stats.map((s) => (
+          <button key={s.key} onClick={() => setStatus(s.key)}
+            className={`rounded-xl bg-white px-3 py-2.5 text-left border transition-colors ${status === s.key ? 'border-teal-600 ring-2 ring-teal-600/20' : 'border-slate-200 hover:border-slate-300'}`}>
+            <p className={`text-2xl font-extrabold leading-none ${s.tone}`}>{day ? count(s.key) : '–'}</p>
+            <p className="text-xs font-semibold text-slate-500 mt-1">{s.label}</p>
+          </button>
         ))}
       </div>
-      <div className="flex flex-wrap gap-2 print:hidden">
-        <Chip active={status === 'all'} onClick={() => setStatus('all')} count={countFor('all')}>All</Chip>
-        <Chip active={status === 'confirmed'} onClick={() => setStatus('confirmed')} count={countFor('confirmed')}>To come</Chip>
-        <Chip active={status === 'completed'} onClick={() => setStatus('completed')} count={countFor('completed')}>Done</Chip>
-        <Chip active={status === 'cancelled'} onClick={() => setStatus('cancelled')} count={countFor('cancelled')}>Cancelled</Chip>
+
+      {/* Service filter */}
+      <div className="flex flex-wrap items-center gap-3 print:hidden">
+        <div className="inline-flex rounded-lg bg-slate-200/70 p-1">
+          {[{ key: '', short: 'All services' }, ...config.departments].map((d) => (
+            <button key={d.key} onClick={() => setDept(d.key)}
+              className={`px-3 py-1.5 rounded-md text-sm font-semibold ${dept === d.key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}>
+              {d.short}
+            </button>
+          ))}
+        </div>
+        <label className="inline-flex items-center gap-2 text-sm text-slate-600 cursor-pointer">
+          <input type="checkbox" checked={showEmpty} onChange={(e) => setShowEmpty(e.target.checked)} className="accent-teal-700" />
+          Show empty hours
+        </label>
       </div>
 
-      {!day && <p className="text-slate-400">Loading…</p>}
-
-      {day?.closed && (
-        <div className="rounded-2xl bg-slate-100 p-4 font-semibold text-slate-700">Hospital closed on this day — no bookings.</div>
-      )}
+      {day?.closed && <div className="rounded-xl bg-slate-200 p-4 font-semibold text-slate-700">Hospital closed on this day.</div>}
 
       {day && day.day_blocks.filter(blockApplies).map((b) => (
-        <div key={b.id} className="flex items-center justify-between gap-3 rounded-2xl bg-rose-50 border border-rose-200 p-4">
-          <div>
-            <p className="font-bold text-rose-800">Whole day blocked — {deptShort(b.department)}</p>
-            {b.reason && <p className="text-sm text-rose-700">{b.reason}</p>}
-          </div>
-          <button onClick={() => unblock(b)} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-rose-200 text-rose-700 text-sm font-semibold">
-            <Unlock size={15} /> Unblock
+        <div key={b.id} className="flex items-center justify-between gap-3 rounded-xl bg-rose-50 border border-rose-200 px-4 py-3">
+          <p className="text-sm"><span className="font-bold text-rose-800">Whole day blocked · {deptShort(b.department)}</span>
+            {b.reason && <span className="text-rose-700"> — {b.reason}</span>}</p>
+          <button onClick={() => unblock(b)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-700 text-sm font-semibold print:hidden">
+            <Unlock size={14} /> Unblock
           </button>
         </div>
       ))}
 
-      {day && ['Morning', 'Evening'].filter((sn) => day.slots.some((s) => s.session === sn)).map((session) => (
-        <section key={session}>
-          <h3 className="text-xs uppercase tracking-wider font-bold text-slate-400 mb-2">
-            {session} · {sessionRange(day.slots.filter((s) => s.session === session))}
-          </h3>
-          <div className="space-y-3">
-            {day.slots.filter((s) => s.session === session).map((s) => (
-              <HourCard key={s.time} slot={s} day={day} config={config} dept={dept}
-                list={s.appointments.filter(matches)}
-                highlight={highlight}
-                blockApplies={blockApplies} deptShort={deptShort}
-                onBlock={() => setBlocking({ time: s.time, label: s.label })}
-                onUnblock={unblock}
-                onStatus={setApptStatus}
-                onMove={setMoving} />
-            ))}
+      {/* Register table */}
+      {!day ? <p className="text-slate-400">Loading…</p> : (
+        <div className="rounded-xl bg-white border border-slate-200 overflow-hidden">
+          <div className={`hidden ${GRID} pl-8 pr-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-bold uppercase tracking-wide text-slate-500`}>
+            <span>Patient</span><span>Service</span><span>Phone</span><span>Status</span><span className="text-right print:hidden">Action</span>
           </div>
-        </section>
-      ))}
-
-      {day && day.other_appointments.filter(matches).length > 0 && (
-        <section>
-          <h3 className="text-xs uppercase tracking-wider font-bold text-slate-400 mb-2">Other times</h3>
-          <div className="rounded-2xl bg-white border border-slate-200 divide-y divide-slate-100">
-            {day.other_appointments.filter(matches).map((a) => (
-              <ApptRow key={a.booking_id} a={a} highlight={highlight} onStatus={setApptStatus} onMove={setMoving} showTime />
-            ))}
-          </div>
-        </section>
+          {['Morning', 'Evening'].filter((sn) => day.slots.some((s) => s.session === sn)).map((session) => {
+            const slots = day.slots.filter((s) => s.session === session);
+            return (
+              <div key={session}>
+                <div className="px-4 py-1.5 bg-slate-100/70 border-b border-slate-200 text-xs font-bold uppercase tracking-wider text-slate-500">
+                  {session} · {sessionRange(slots)}
+                </div>
+                {slots.map((s) => {
+                  const rows = s.appointments.filter(matches);
+                  const blocks = s.blocks.filter(blockApplies);
+                  if (!rows.length && !showEmpty && !blocks.length) return null;
+                  return (
+                    <div key={s.time} className={`border-b border-slate-100 ${s.past && !rows.length ? 'opacity-55' : ''}`}>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2">
+                        <span className="w-[96px] font-bold text-slate-900">{s.label}</span>
+                        <span className={`text-xs font-semibold px-2 py-0.5 rounded ${isFull(s) ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-600'}`}>
+                          {isFull(s) ? 'Full · ' : ''}{capText(s)}
+                        </span>
+                        {s.past && <span className="text-xs text-slate-400">over</span>}
+                        {blocks.map((b) => (
+                          <span key={b.id} className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded bg-rose-100 text-rose-700">
+                            <Lock size={11} /> Blocked{b.department ? ` · ${deptShort(b.department)}` : ''}{b.reason ? ` — ${b.reason}` : ''}
+                            <button onClick={() => unblock(b)} className="ml-1 underline print:hidden">Unblock</button>
+                          </span>
+                        ))}
+                        {!rows.length && !blocks.length && <span className="text-sm text-slate-400">No patients</span>}
+                        {!s.past && !day.closed && !blocks.length && (
+                          <button onClick={() => setBlocking({ time: s.time, label: s.label })}
+                            className="ml-auto inline-flex items-center gap-1 text-xs font-semibold text-slate-400 hover:text-rose-700 print:hidden">
+                            <Lock size={12} /> Block hour
+                          </button>
+                        )}
+                      </div>
+                      {rows.map((a) => <Row key={a.booking_id} a={a} highlight={highlight} onStatus={setApptStatus} onMove={setMoving} />)}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+          {day.other_appointments.filter(matches).length > 0 && (
+            <div>
+              <div className="px-4 py-1.5 bg-slate-100/70 border-b border-slate-200 text-xs font-bold uppercase tracking-wider text-slate-500">Other times</div>
+              {day.other_appointments.filter(matches).map((a) => (
+                <Row key={a.booking_id} a={a} highlight={highlight} onStatus={setApptStatus} onMove={setMoving} />
+              ))}
+            </div>
+          )}
+        </div>
       )}
 
       {newOpen && (
@@ -228,116 +276,91 @@ const AppointmentsView: React.FC<{
   );
 };
 
-const HourCard: React.FC<{
-  slot: DaySlot;
-  day: DayView;
-  config: DeskConfig;
-  dept: string;
-  list: Appointment[];
-  highlight: string | null;
-  blockApplies: (b: Block) => boolean;
-  deptShort: (k: string | null) => string;
-  onBlock: () => void;
-  onUnblock: (b: Block) => void;
-  onStatus: (a: Appointment, s: string) => void;
-  onMove: (a: Appointment) => void;
-}> = ({ slot, day, config, dept, list, highlight, blockApplies, deptShort, onBlock, onUnblock, onStatus, onMove }) => {
-  const blocks = slot.blocks.filter(blockApplies);
-  const depts = dept ? config.departments.filter((d) => d.key === dept) : config.departments;
-  const dim = slot.past && list.length === 0;
-  return (
-    <div className={`rounded-2xl border bg-white ${blocks.length ? 'border-rose-200' : 'border-slate-200'} ${dim ? 'opacity-60' : ''}`}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3">
-        <span className="text-lg font-extrabold text-slate-900 w-32">{slot.label}</span>
-        <div className="flex flex-wrap gap-1.5">
-          {depts.map((d) => {
-            const n = slot.booked[d.key] || 0;
-            const cap = day.capacity[d.key] || 3;
-            return (
-              <span key={d.key} className={`text-xs font-bold px-2 py-1 rounded-md ${n >= cap ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-600'}`}>
-                {dept ? '' : `${d.short} `}{n}/{cap}
-              </span>
-            );
-          })}
-        </div>
-        {slot.past && <span className="text-xs font-semibold text-slate-400">Time over</span>}
-        <div className="ml-auto flex items-center gap-2 print:hidden">
-          {blocks.map((b) => (
-            <button key={b.id} onClick={() => onUnblock(b)} title="Unblock"
-              className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1.5 rounded-lg bg-rose-100 text-rose-700 hover:bg-rose-200">
-              <Lock size={13} /> Blocked{b.department ? ` · ${deptShort(b.department)}` : ''} — Unblock
-            </button>
-          ))}
-          {!slot.past && !day.closed && blocks.length === 0 && (
-            <button onClick={onBlock} className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-lg text-slate-500 hover:bg-slate-100">
-              <Lock size={13} /> Block hour
-            </button>
-          )}
-        </div>
-      </div>
-      {blocks.length > 0 && blocks[0].reason && (
-        <p className="px-4 -mt-1 pb-2 text-sm text-rose-700">{blocks[0].reason}</p>
-      )}
-      {list.length > 0 && (
-        <div className="border-t border-slate-100 divide-y divide-slate-100">
-          {list.map((a) => <ApptRow key={a.booking_id} a={a} highlight={highlight} onStatus={onStatus} onMove={onMove} />)}
-        </div>
-      )}
-    </div>
-  );
-};
-
-const ApptRow: React.FC<{
+const Row: React.FC<{
   a: Appointment;
   highlight: string | null;
   onStatus: (a: Appointment, s: string) => void;
   onMove: (a: Appointment) => void;
-  showTime?: boolean;
-}> = ({ a, highlight, onStatus, onMove, showTime }) => {
-  const pill = STATUS_PILL[a.status] || STATUS_PILL.confirmed;
-  const btn = 'px-3 py-1.5 rounded-lg text-sm font-semibold border';
+}> = ({ a, highlight, onStatus, onMove }) => {
+  const st = STATUS[a.status] || STATUS.confirmed;
+  const isNew = a.status === 'confirmed' && a.created_at && Date.now() / 1000 - a.created_at < 3600;
   return (
     <div id={`appt-${a.booking_id}`}
-      className={`flex flex-col sm:flex-row sm:items-center gap-2 px-4 py-3 transition-colors ${highlight === a.booking_id ? 'bg-amber-50' : ''}`}>
-      <div className="flex-1 min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className={`font-bold text-slate-900 ${a.status === 'cancelled' ? 'line-through text-slate-400' : ''}`}>
-            {a.patient_name || 'Patient'}
-          </span>
-          {a.age && <span className="text-slate-500">{a.age} yrs</span>}
-          <span className={`text-xs font-bold px-2 py-0.5 rounded-md ${pill.cls}`}>{pill.label}</span>
-          {a.status === 'confirmed' && a.created_at && Date.now() / 1000 - a.created_at < 3600 && (
-            <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-800">New</span>
-          )}
-          {a.source === 'staff' && <span className="text-xs text-slate-400">added by staff</span>}
-        </div>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-600 mt-0.5">
-          <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${DEPT_COLORS[a.department] || 'bg-slate-100'}`}>{a.department_short}</span>
-          {a.service && <span>{a.service}</span>}
-          {showTime && <span className="font-semibold">{a.time_label}</span>}
-          {a.phone && (
-            <a href={`tel:${a.phone}`} className="inline-flex items-center gap-1 text-teal-700 font-semibold hover:underline">
-              <Phone size={13} /> {a.phone}
-            </a>
-          )}
-        </div>
+      className={`${GRID} pl-8 pr-4 py-2.5 border-t border-slate-50 hover:bg-slate-50/70 ${highlight === a.booking_id ? 'bg-amber-50' : ''}`}>
+      <div className="min-w-0">
+        <p className={`font-semibold text-slate-900 leading-snug ${a.status === 'cancelled' ? 'line-through text-slate-400' : ''}`}>
+          {a.patient_name || 'Patient'}
+          {a.age && <span className="font-normal text-slate-500">, {a.age} yrs</span>}
+          {isNew ? <span className="ml-2 text-[11px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 align-middle">NEW</span> : null}
+        </p>
+        <p className="text-xs text-slate-400" title={a.booking_id}>{SOURCE[a.source] || a.source}</p>
       </div>
-      <div className="flex flex-wrap gap-2 shrink-0 print:hidden">
-        {a.status === 'confirmed' && (
-          <>
-            <button onClick={() => onStatus(a, 'completed')} className={`${btn} bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700`}>Done</button>
-            <button onClick={() => onStatus(a, 'no-show')} className={`${btn} border-slate-200 text-slate-600 hover:bg-slate-50`}>Not came</button>
-            <button onClick={() => onMove(a)} className={`${btn} border-slate-200 text-slate-700 hover:bg-slate-50`}>Reschedule</button>
-            <button onClick={() => onStatus(a, 'cancelled')} className={`${btn} border-rose-200 text-rose-700 hover:bg-rose-50`}>Cancel</button>
-          </>
+      <div className="min-w-0 flex items-center gap-2 mt-1 md:mt-0">
+        <span className={`shrink-0 text-[11px] font-bold px-1.5 py-0.5 rounded ${DEPT_COLORS[a.department] || 'bg-slate-100'}`}>{a.department_short}</span>
+        <span className="text-sm text-slate-700 leading-snug">{a.service}</span>
+      </div>
+      <div className="mt-1 md:mt-0">
+        {a.phone && (
+          <a href={`tel:${a.phone}`} className="inline-flex items-center gap-1 text-sm text-teal-700 font-semibold hover:underline">
+            <Phone size={13} /> {a.phone}
+          </a>
         )}
-        {(a.status === 'completed' || a.status === 'no-show') && (
-          <button onClick={() => onStatus(a, 'confirmed')} className={`${btn} border-slate-200 text-slate-500 hover:bg-slate-50`}>Undo</button>
+      </div>
+      <div className="mt-1 md:mt-0">
+        <span className={`inline-block text-xs font-bold px-2 py-0.5 rounded-full ring-1 ${st.cls}`}>{st.label}</span>
+      </div>
+      <div className="mt-2 md:mt-0 flex items-center justify-end gap-1.5 print:hidden">
+        {a.status === 'confirmed' && (
+          <button onClick={() => onStatus(a, 'completed')} className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold">Done</button>
         )}
         {a.status === 'cancelled' && (
-          <button onClick={() => onMove(a)} className={`${btn} border-slate-200 text-slate-600 hover:bg-slate-50`}>Book again</button>
+          <button onClick={() => onMove(a)} className="px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-semibold hover:bg-slate-50">Book again</button>
         )}
+        <RowMenu a={a} onStatus={onStatus} onMove={onMove} />
       </div>
+    </div>
+  );
+};
+
+const RowMenu: React.FC<{
+  a: Appointment;
+  onStatus: (a: Appointment, s: string) => void;
+  onMove: (a: Appointment) => void;
+}> = ({ a, onStatus, onMove }) => {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
+
+  const items: { label: string; run: () => void; danger?: boolean }[] = [];
+  if (a.status === 'confirmed') {
+    items.push({ label: 'Not came', run: () => onStatus(a, 'no-show') });
+    items.push({ label: 'Reschedule', run: () => onMove(a) });
+    items.push({ label: 'Cancel appointment', run: () => onStatus(a, 'cancelled'), danger: true });
+  } else if (a.status === 'completed' || a.status === 'no-show') {
+    items.push({ label: 'Undo (back to To come)', run: () => onStatus(a, 'confirmed') });
+  }
+  if (!items.length) return null;
+
+  return (
+    <div className="relative" ref={ref}>
+      <button onClick={() => setOpen((v) => !v)} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500" aria-label="More actions">
+        <MoreVertical size={18} />
+      </button>
+      {open && (
+        <div className="absolute right-0 top-full mt-1 w-52 rounded-xl bg-white border border-slate-200 shadow-lg py-1 z-30">
+          {items.map((it) => (
+            <button key={it.label} onClick={() => { setOpen(false); it.run(); }}
+              className={`w-full text-left px-4 py-2 text-sm hover:bg-slate-50 ${it.danger ? 'text-rose-700' : 'text-slate-700'}`}>
+              {it.label}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

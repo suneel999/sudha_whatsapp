@@ -7,13 +7,13 @@ from datetime import datetime, timedelta
 from _setup import reset_tables  # noqa: F401  (must be first)
 
 import schedule
-from button_payloads import LabPayload, MainMenuPayload
+from button_payloads import MainMenuPayload, OPDPayload
 from config import get_clinic_config
 from database import cancel_appointment, get_connection, save_appointment
 from handlers.booking_flow import DATE_PREFIX, TIME_PREFIX
 from message_router import route_message
 
-DEPT = schedule.LAB
+DEPT = schedule.OPD  # the only service with an hourly limit
 
 
 def _next_open_day(days_ahead=2) -> str:
@@ -59,6 +59,12 @@ class SlotTests(unittest.TestCase):
         self.assertTrue(schedule.is_slot_free(self.day, first, DEPT))
         _fill(self.day, first, 3)
         self.assertFalse(schedule.is_slot_free(self.day, first, DEPT))
+
+    def test_lab_and_ultrasound_have_no_limit(self):
+        first = schedule.slot_definitions()[0]["time"]
+        for dept in (schedule.LAB, schedule.ULTRASOUND):
+            _fill(self.day, first, 10, dept=dept)
+            self.assertTrue(schedule.is_slot_free(self.day, first, dept))
 
     def test_capacity_is_per_department(self):
         first = schedule.slot_definitions()[0]["time"]
@@ -113,8 +119,8 @@ class SlotTests(unittest.TestCase):
 
     def test_slot_taken_between_list_and_tap_is_refused(self):
         user = "919000000777"
-        route_message(user, MainMenuPayload.LAB, is_button_click=True)
-        route_message(user, LabPayload.TEST_THYROID, is_button_click=True)
+        route_message(user, MainMenuPayload.OPD, is_button_click=True)
+        route_message(user, OPDPayload.CONCERN_WELLNESS, is_button_click=True)
         route_message(user, "Ravi, 40")
         date_id = schedule.available_dates(DEPT)[0]["id"]
         route_message(user, f"{DATE_PREFIX}{date_id}", is_button_click=True)

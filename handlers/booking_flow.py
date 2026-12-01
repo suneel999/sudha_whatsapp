@@ -163,11 +163,10 @@ def _time_menu(date_str: str, department: str, exclude_booking_id: str = None,
     sections: Dict[str, List[Dict]] = {}
     for s in slots:
         left = s["left"]
-        sections.setdefault(s["session"] or "Time", []).append({
-            "id": f"{TIME_PREFIX}{schedule.slot_id(s['time'])}",
-            "title": s["label"],
-            "description": "Last place!" if left == 1 else f"{left} places left",
-        })
+        row = {"id": f"{TIME_PREFIX}{schedule.slot_id(s['time'])}", "title": s["label"]}
+        if s["capacity"] > 0:  # only limited services show places left
+            row["description"] = "Last place!" if left == 1 else f"{left} places left"
+        sections.setdefault(s["session"] or "Time", []).append(row)
     rows_sections = [{"title": name, "rows": rows} for name, rows in sections.items()]
     rows_sections.append({
         "title": "Other",

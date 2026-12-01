@@ -106,7 +106,8 @@ CLINICS = {
         # Max patients per hour, per department ("default" for the rest).
         # SLOT_CAPACITY in .env overrides "default".
         "slot_capacity": {
-            "default": 3,
+            "Out Patient Services": 3,   # doctor consultation: 3 per hour
+            "default": 0,                # 0 = no limit (Ultrasound, Lab)
         },
         "booking_days_ahead": 7,          # how many bookable days to offer
         "closed_weekdays": [],            # 0=Mon ... 6=Sun (e.g. [6] to close Sundays)
@@ -168,15 +169,16 @@ def get_holidays(clinic: dict = None) -> set:
 
 
 def get_slot_capacity(clinic: dict = None, department: str = None) -> int:
-    """Max bookings allowed in one time slot for a department."""
+    """Max bookings per hour for a department. 0 means no limit.
+    SLOT_CAPACITY in .env overrides the Out Patient limit."""
     clinic = clinic or CLINICS["default"]
     caps = clinic.get("slot_capacity", {}) or {}
+    env_opd = os.getenv("SLOT_CAPACITY", "").strip()
+    if department == "Out Patient Services" and env_opd.isdigit():
+        return int(env_opd)
     if department and department in caps:
         return int(caps[department])
-    env_default = os.getenv("SLOT_CAPACITY", "").strip()
-    if env_default.isdigit():
-        return int(env_default)
-    return int(caps.get("default", 5))
+    return int(caps.get("default", 0))
 
 
 def get_main_menu_keywords() -> dict:

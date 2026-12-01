@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import axios from 'axios';
-import { CalendarDays, ClipboardList, KeyRound, LogOut, MessageCircle, Search, X } from 'lucide-react';
+import { CalendarDays, ClipboardList, KeyRound, LogOut, MessageCircle, Search, Stethoscope, X } from 'lucide-react';
 import LoginForm from './components/LoginForm';
 import ChangePasswordModal from './components/ChangePasswordModal';
 import AppointmentsView from './components/AppointmentsView';
@@ -104,29 +104,59 @@ function App() {
     { key: 'messages', label: 'Messages', icon: <MessageCircle size={18} /> },
   ];
 
+  const initial = (user?.full_name || user?.username || '?').slice(0, 1);
+  const titles: Record<Tab, string> = { appointments: 'Appointments', enquiries: 'Enquiries', messages: 'Messages' };
+
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="min-h-screen bg-slate-100 md:flex">
       {passwordModal !== 'closed' && (
         <ChangePasswordModal apiBase={API_BASE} required={passwordModal === 'required'}
           onClose={() => setPasswordModal('closed')}
           onChanged={() => { localStorage.removeItem('crm_pw_change_required'); logout(); }} />
       )}
 
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-40 print:hidden">
-        <div className="max-w-5xl mx-auto px-4 py-3 flex items-center gap-3">
-          <div className="shrink-0">
-            <p className="font-extrabold text-teal-800 leading-tight">Sudha Hospital</p>
-            <p className="text-xs text-slate-500 leading-tight">Front desk</p>
+      {/* Sidebar (desktop) */}
+      <aside className="hidden md:flex w-56 shrink-0 flex-col bg-[#0b3b3c] text-white sticky top-0 h-screen print:hidden">
+        <div className="px-5 py-5 border-b border-white/10">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center"><Stethoscope size={20} /></div>
+            <div>
+              <p className="font-extrabold leading-tight">Sudha Hospital</p>
+              <p className="text-xs text-teal-100/70 leading-tight">Front desk</p>
+            </div>
           </div>
-          <PatientSearch onPick={(a) => { setTab('appointments'); setFocus({ date: a.date, bookingId: a.booking_id }); }} />
-          <div className="relative shrink-0">
-            <button onClick={() => setMenuOpen((v) => !v)}
-              className="w-9 h-9 rounded-full bg-teal-700 text-white font-bold uppercase" aria-label="Account">
-              {(user?.full_name || user?.username || '?').slice(0, 1)}
+        </div>
+        <nav className="flex-1 px-3 py-4 space-y-1">
+          {tabs.map((t) => (
+            <button key={t.key} onClick={() => setTab(t.key)}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-semibold transition-colors ${
+                tab === t.key ? 'bg-white text-[#0b3b3c]' : 'text-teal-50/80 hover:bg-white/10 hover:text-white'}`}>
+              {t.icon}<span className="flex-1 text-left">{t.label}</span>
+              {!!t.badge && <span className="min-w-5 h-5 px-1.5 rounded-full bg-rose-500 text-white text-xs leading-5 text-center">{t.badge}</span>}
             </button>
+          ))}
+        </nav>
+        <div className="px-3 py-4 border-t border-white/10 space-y-1">
+          <div className="flex items-center gap-3 px-3 pb-2">
+            <span className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center text-sm font-bold uppercase">{initial}</span>
+            <span className="text-sm font-semibold truncate">{user?.full_name || user?.username}</span>
+          </div>
+          <button onClick={() => setPasswordModal('optional')}
+            className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-teal-50/80 hover:bg-white/10"><KeyRound size={16} /> Change password</button>
+          <button onClick={logout}
+            className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-teal-50/80 hover:bg-white/10"><LogOut size={16} /> Sign out</button>
+        </div>
+      </aside>
+
+      {/* Top bar (phone) */}
+      <header className="md:hidden bg-[#0b3b3c] text-white sticky top-0 z-40 print:hidden">
+        <div className="px-4 py-3 flex items-center justify-between">
+          <p className="font-extrabold">Sudha Hospital</p>
+          <div className="relative">
+            <button onClick={() => setMenuOpen((v) => !v)} aria-label="Account"
+              className="w-8 h-8 rounded-full bg-white/15 font-bold uppercase">{initial}</button>
             {menuOpen && (
-              <div className="absolute right-0 mt-2 w-56 rounded-xl bg-white border border-slate-200 shadow-lg py-1 z-50" onMouseLeave={() => setMenuOpen(false)}>
-                <p className="px-4 py-2 text-sm font-semibold text-slate-700 border-b border-slate-100">{user?.full_name || user?.username}</p>
+              <div className="absolute right-0 mt-2 w-52 rounded-xl bg-white text-slate-800 shadow-lg py-1 z-50">
                 <button onClick={() => { setMenuOpen(false); setPasswordModal('optional'); }}
                   className="w-full flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-slate-50"><KeyRound size={16} /> Change password</button>
                 <button onClick={() => { setMenuOpen(false); logout(); }}
@@ -135,25 +165,31 @@ function App() {
             )}
           </div>
         </div>
-        <nav className="max-w-5xl mx-auto px-2 sm:px-4 flex gap-0 sm:gap-1 overflow-x-auto">
+        <nav className="flex px-2">
           {tabs.map((t) => (
             <button key={t.key} onClick={() => setTab(t.key)}
-              className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2.5 border-b-2 font-semibold text-sm whitespace-nowrap ${
-                tab === t.key ? 'border-teal-700 text-teal-800' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>
-              {t.icon}<span>{t.label}</span>
-              {!!t.badge && <span className="min-w-5 h-5 px-1.5 rounded-full bg-rose-600 text-white text-xs leading-5">{t.badge}</span>}
+              className={`flex-1 flex items-center justify-center gap-1.5 py-2.5 text-sm font-semibold border-b-2 ${
+                tab === t.key ? 'border-white text-white' : 'border-transparent text-teal-100/70'}`}>
+              {t.label}
+              {!!t.badge && <span className="min-w-5 h-5 px-1 rounded-full bg-rose-500 text-xs leading-5">{t.badge}</span>}
             </button>
           ))}
         </nav>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 py-5">
-        {tab === 'appointments' && (config
-          ? <AppointmentsView config={config} focus={focus} onChanged={loadSummary} />
-          : <p className="text-slate-400">Loading…</p>)}
-        {tab === 'enquiries' && <EnquiriesView onChanged={loadSummary} />}
-        {tab === 'messages' && <MessagesView />}
-      </main>
+      <div className="flex-1 min-w-0">
+        <div className="bg-white border-b border-slate-200 px-4 md:px-8 py-3 flex items-center gap-4 print:hidden">
+          <h1 className="hidden md:block text-lg font-bold text-slate-900 shrink-0">{titles[tab]}</h1>
+          <PatientSearch onPick={(a) => { setTab('appointments'); setFocus({ date: a.date, bookingId: a.booking_id }); }} />
+        </div>
+        <main className="px-4 md:px-8 py-5 max-w-6xl">
+          {tab === 'appointments' && (config
+            ? <AppointmentsView config={config} focus={focus} onChanged={loadSummary} />
+            : <p className="text-slate-400">Loading…</p>)}
+          {tab === 'enquiries' && <EnquiriesView onChanged={loadSummary} />}
+          {tab === 'messages' && <MessagesView />}
+        </main>
+      </div>
     </div>
   );
 }
@@ -172,7 +208,7 @@ function PatientSearch({ onPick }: { onPick: (a: Appointment) => void }) {
   }, [q]);
 
   return (
-    <div className="relative flex-1 min-w-0">
+    <div className="relative flex-1 min-w-0 max-w-xl">
       <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
       <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find patient — name, phone or booking ID"
         className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white" />
